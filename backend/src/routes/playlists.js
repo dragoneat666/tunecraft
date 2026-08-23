@@ -5,6 +5,7 @@ const { buildPlaylist, scanForNewRadioPlaylists, generatePlaylistName } = requir
 const lastfm = require('../services/lastfm');
 const lidarr = require('../services/lidarr');
 const listenbrainz = require('../services/listenbrainz');
+const deezer = require('../services/deezer');
 const similarityRanking = require('../services/similarityRanking');
 
 // Fetch Lidarr's current artist list once and return a lowercase name set,
@@ -306,6 +307,129 @@ router.get('/:id/similar/combined', async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+// --- Song Test tab (temporary, comparison-only) -------------------------
+// The three routes below back the "Song Test" tab's per-source sub-tabs.
+// They exist to eyeball what each source actually returns for this
+// playlist's SEED artists only (not the auto-included similar artists --
+// deliberately out of scope for this comparison, same "seeds only" call
+// made for the earlier similar-artist comparison tabs above) before ever
+// deciding whether to wire a second/third source into the real top-tracks
+// pool buildPlaylist() uses (currently Last.fm alone). Nothing here writes
+// to the database, touches Plex, or touches Lidarr, and nothing feeds
+// buildPlaylist. Each is only run when the frontend's Load/Refresh button
+// is clicked -- never automatically.
+
+// Shared shape for all three: fetch the playlist's seeds once, bail out
+// with a friendly empty result if there are none yet.
+function getSeedsOrNull(req, res) {
+  const playlist = db.prepare('SELECT * FROM playlists WHERE id = ?').get(req.params.id);
+  if (!playlist) {
+    res.status(404).json({ error: 'Playlist not found' });
+    return null;
+  }
+  const seeds = db.prepare(
+    'SELECT * FROM playlist_seeds WHERE playlist_id = ? ORDER BY weight DESC, artist_name'
+  ).all(req.params.id);
+  return { playlist, seeds };
+}
+
+// GET /api/playlists/:id/songs/lastfm - top tracks per seed artist from
+// Last.fm (the source buildPlaylist() actually uses today), for comparison
+// against the other two sub-tabs below.
+router.get('/:id/songs/lastfm', async (req, res) => {
+  const found = getSeedsOrNull(req, res);
+  if (!found) return;
+  const { playlist, seeds } = found;
+  if (!seeds.length) {
+    return res.json({ artists: [], warnings: ['This playlist has no seed artists yet.'] });
+  }
+
+  const limit = playlist.track_pool_size || 30;
+  const artists = [];
+  const warnings = [];
+  for (const seed of seeds) {
+    const tracks = await lastfm.getArtistTopTracks(seed.artist_name, limit);
+    if (!tracks.length) warnings.push(`Last.fm had no top tracks for "${seed.artist_name}".`);
+    artists.push({
+      name: seed.artist_name,
+      tracks: tracks.map(t => ({ name: t.name, playcount: t.playcount })),
+    });
+  }
+  res.json({ artists, warnings });
+});
+
+// GET /api/playlists/:id/songs/listenbrainz - top tracks per seed artist
+// from ListenBrainz's real aggregate listen counts (resolve -> mbid ->
+// top-recordings-for-artist). Paced to respect MusicBrainz's ~1 req/sec ask
+// during resolution, same as the similar/listenbrainz comparison route
+// above -- can take a little while on a multi-seed playlist.
+router.get('/:id/songs/listenbrainz', async (req, res) => {
+  const found = getSeedsOrNull(req, res);
+  if (!found) return;
+  const { playlist, seeds } = found;
+  if (!seeds.length) {
+    return res.json({ artists: [], warnings: ['This playlist has no seed artists yet.'] });
+  }
+
+  const limit = playlist.track_pool_size || 30;
+  const artists = [];
+  const warnings = [];
+  for (let i = 0; i < seeds.length; i++) {
+    const seed = seeds[i];
+    if (i > 0) await listenbrainz.sleep(listenbrainz.MB_RATE_LIMIT_MS);
+
+    const resolved = await listenbrainz.resolveMusicBrainzId(seed.artist_name);
+    if (!resolved) {
+      warnings.push(`Couldn't resolve "${seed.artist_name}" on MusicBrainz — skipped.`);
+      artists.push({ name: seed.artist_name, tracks: [] });
+      continue;
+    }
+    const recordings = await listenbrainz.getTopRecordingsForArtist(resolved.mbid, limit);
+    if (recordings === null) {
+      warnings.push(`ListenBrainz top-recordings lookup failed for "${resolved.name}".`);
+      artists.push({ name: resolved.name, tracks: [] });
+      continue;
+    }
+    if (!recordings.length) warnings.push(`ListenBrainz had no listen-count data for "${resolved.name}".`);
+    artists.push({
+      name: resolved.name,
+      tracks: recordings.map(r => ({ name: r.name, listenCount: r.listenCount, userCount: r.userCount })),
+    });
+  }
+  res.json({ artists, warnings });
+});
+
+// GET /api/playlists/:id/songs/deezer - top tracks per seed artist from
+// Deezer (resolve artist -> artist/{id}/top). Deezer's public API needs no
+// key, so this doesn't need MusicBrainz-style pacing between seeds.
+router.get('/:id/songs/deezer', async (req, res) => {
+  const found = getSeedsOrNull(req, res);
+  if (!found) return;
+  const { playlist, seeds } = found;
+  if (!seeds.length) {
+    return res.json({ artists: [], warnings: ['This playlist has no seed artists yet.'] });
+  }
+
+  const limit = playlist.track_pool_size || 30;
+  const artists = [];
+  const warnings = [];
+  for (const seed of seeds) {
+    const result = await deezer.getTopTracks(seed.artist_name, limit);
+    if (!result) {
+      warnings.push(`Couldn't find "${seed.artist_name}" on Deezer — skipped.`);
+      artists.push({ name: seed.artist_name, tracks: [] });
+      continue;
+    }
+    if (result.lookupFailed) warnings.push(`Deezer top-tracks lookup failed for "${result.name}".`);
+    else if (!result.tracks.length) warnings.push(`Deezer had no top-tracks data for "${result.name}".`);
+    artists.push({
+      name: result.name,
+      tracks: result.tracks.map(t => ({ name: t.name, rank: t.rank })),
+    });
+  }
+  res.json({ artists, warnings });
 });
 
 // POST /api/playlists/scan - scan Plex for new Radio: playlists

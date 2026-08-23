@@ -124,11 +124,41 @@ async function getGenres(mbid) {
   }
 }
 
+// Get an artist's top recordings (tracks) by real aggregate listen counts
+// submitted by ListenBrainz users -- the song-level analog to
+// getSimilarArtists() above (which works at the artist level), for the
+// temporary Song Test tab's ListenBrainz sub-tab (see
+// routes/playlists.js's GET /:id/songs/listenbrainz). Returns an array of
+// { name, listenCount, userCount } on success (possibly empty, if
+// ListenBrainz genuinely has no listen data for this artist), or null if
+// the request itself failed. The endpoint isn't documented as accepting a
+// count/limit query parameter, so this fetches whatever it returns (already
+// ranked by listen count) and trims to `limit` here instead of trusting an
+// unsupported param to do it server-side.
+async function getTopRecordingsForArtist(mbid, limit = 30) {
+  try {
+    const url = `https://api.listenbrainz.org/1/popularity/top-recordings-for-artist/${mbid}`;
+    const res = await fetchWithRetry(url, {}, { label: `ListenBrainz top recordings (${mbid})` });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const recordings = Array.isArray(data) ? data : [];
+    return recordings.slice(0, limit).map(r => ({
+      name: r.recording_name,
+      listenCount: r.total_listen_count,
+      userCount: r.total_user_count,
+    }));
+  } catch (err) {
+    console.warn(`[ListenBrainz] Failed to get top recordings for mbid ${mbid}:`, err.message);
+    return null;
+  }
+}
+
 module.exports = {
   resolveMusicBrainzId,
   getSimilarArtistsByMbid,
   getSimilarArtists,
   getGenres,
+  getTopRecordingsForArtist,
   MB_RATE_LIMIT_MS,
   sleep,
 };

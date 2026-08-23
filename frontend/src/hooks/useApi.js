@@ -53,6 +53,13 @@ export const api = {
   // minute or two on a multi-seed playlist.
   getCombinedSimilar: (playlistId) => apiFetch(`/playlists/${playlistId}/similar/combined`),
 
+  // Song Test tab (temporary, comparison-only) — top tracks per seed artist
+  // from each source, for eyeballing before deciding whether to expand
+  // song-popularity beyond Last.fm alone. See GET /playlists/:id/songs/*.
+  getSeedSongsLastfm: (playlistId) => apiFetch(`/playlists/${playlistId}/songs/lastfm`),
+  getSeedSongsListenBrainz: (playlistId) => apiFetch(`/playlists/${playlistId}/songs/listenbrainz`),
+  getSeedSongsDeezer: (playlistId) => apiFetch(`/playlists/${playlistId}/songs/deezer`),
+
   // Settings
   getSettings: () => apiFetch('/settings'),
   updateSettings: (body) => apiFetch('/settings', { method: 'PUT', body }),

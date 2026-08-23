@@ -280,6 +280,24 @@
 .tab:hover { color: var(--text); }
 .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
 
+/* Sub-tabs (a nested tab group inside one tab's content, e.g. the temporary
+   Song Test tab's per-source view). Pill-shaped rather than underlined so
+   they read as a second, subordinate level of navigation, not a sibling of
+   the main .tabs row above them. */
+.subtabs { display: flex; gap: 8px; margin-bottom: 16px; }
+.subtab {
+  padding: 6px 14px;
+  font-size: 13px;
+  cursor: pointer;
+  color: var(--text-muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  transition: all 0.15s;
+}
+.subtab:hover { color: var(--text); }
+.subtab.active { color: var(--accent); border-color: var(--accent); background: rgba(29, 185, 84, 0.08); }
+
 /* Section title */
 .section-title {
   font-size: 14px;

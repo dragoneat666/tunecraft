@@ -250,12 +250,13 @@ export default function PlaylistDetail() {
       {success && <div className="alert alert-success">✅ {success} <button onClick={() => setSuccess(null)} style={{ marginLeft: 8, background: 'none', border: 'none', color: 'inherit', cursor: 'pointer' }}>✕</button></div>}
 
       <div className="tabs">
-        {['seeds', 'recommendations', 'tracks', 'artists', 'settings'].map(t => (
+        {['seeds', 'recommendations', 'tracks', 'artists', 'songtest', 'settings'].map(t => (
           <button key={t} className={`tab ${tab === t ? 'active' : ''}`} onClick={() => setTab(t)}>
             {t === 'seeds' && `🌱 Seeds (${playlist.seeds?.length || 0})`}
             {t === 'recommendations' && `💡 Recommendations (${playlist.recommendations?.length || 0})`}
             {t === 'tracks' && `🎵 Tracks (${playlist.tracks?.length || 0})`}
             {t === 'artists' && `🎤 Artists (${artistCounts.length})`}
+            {t === 'songtest' && '🧪 Song Test'}
             {t === 'settings' && '⚙️ Settings'}
           </button>
         ))}
@@ -448,8 +449,138 @@ export default function PlaylistDetail() {
         </div>
       )}
 
+      {tab === 'songtest' && (
+        <SongPopularityTest playlistId={id} seedCount={playlist.seeds?.length || 0} />
+      )}
+
       {tab === 'settings' && (
         <PlaylistSettings playlist={playlist} onUpdate={load} />
+      )}
+    </div>
+  );
+}
+
+// Temporary comparison tab: shows top tracks per SEED artist (not the
+// auto-included similar artists -- deliberately out of scope, see the
+// backend route's own comment) from each of the three sources under
+// consideration for expanding song popularity beyond Last.fm alone. Purely
+// for eyeballing real output side by side -- nothing here is wired into
+// buildPlaylist, and nothing is written to the database. Each sub-tab is
+// fetched on demand (not automatically) since the ListenBrainz and Deezer
+// lookups make real external API calls per seed artist.
+const SONG_SOURCES = [
+  { key: 'lastfm', label: 'Last.fm', loader: 'getSeedSongsLastfm' },
+  { key: 'listenbrainz', label: 'ListenBrainz', loader: 'getSeedSongsListenBrainz' },
+  { key: 'deezer', label: 'Deezer', loader: 'getSeedSongsDeezer' },
+];
+
+function SongPopularityTest({ playlistId, seedCount }) {
+  const [source, setSource] = useState('lastfm');
+  // Cached per source so switching sub-tabs back and forth doesn't re-fire
+  // the external lookups -- only the Refresh button does that.
+  const [dataBySource, setDataBySource] = useState({});
+  const [loadingSource, setLoadingSource] = useState(null);
+  const [errorBySource, setErrorBySource] = useState({});
+
+  async function handleLoad(sourceKey) {
+    const def = SONG_SOURCES.find(s => s.key === sourceKey);
+    try {
+      setLoadingSource(sourceKey);
+      setErrorBySource(prev => ({ ...prev, [sourceKey]: null }));
+      const result = await api[def.loader](playlistId);
+      setDataBySource(prev => ({ ...prev, [sourceKey]: result }));
+    } catch (err) {
+      setErrorBySource(prev => ({ ...prev, [sourceKey]: err.message }));
+    } finally {
+      setLoadingSource(null);
+    }
+  }
+
+  const current = dataBySource[source];
+  const currentError = errorBySource[source];
+  const currentLoading = loadingSource === source;
+
+  // The secondary numeric signal shown next to each track title differs per
+  // source, since each API expresses "popularity" differently: Last.fm
+  // gives a raw playcount, ListenBrainz gives real listen/user counts, and
+  // Deezer gives an internal rank. Showing the source's own native number
+  // rather than trying to normalize them onto one scale is deliberate here
+  // -- this tab is for eyeballing what each source actually returns, not
+  // for presenting a finished blended metric.
+  function formatSignal(track) {
+    if (source === 'lastfm') {
+      return track.playcount != null ? `${track.playcount.toLocaleString()} plays` : 'no playcount';
+    }
+    if (source === 'listenbrainz') {
+      if (track.listenCount == null) return 'no listen data';
+      const users = track.userCount != null ? `, ${track.userCount.toLocaleString()} listeners` : '';
+      return `${track.listenCount.toLocaleString()} listens${users}`;
+    }
+    if (source === 'deezer') {
+      return track.rank != null ? `rank ${track.rank.toLocaleString()}` : 'no rank';
+    }
+    return '';
+  }
+
+  return (
+    <div className="card">
+      <div className="card-title">🧪 Song Test (temporary)</div>
+      <p style={{ fontSize: 13, color: '#888', marginBottom: 16 }}>
+        Top tracks for this playlist's {seedCount} seed artist{seedCount !== 1 ? 's' : ''} only — not the
+        auto-included similar artists — from each source under consideration for expanding song popularity
+        beyond Last.fm alone. Comparison only: nothing here is saved or used to build the playlist. Click a
+        source, then Load/Refresh to run it (ListenBrainz and Deezer make real external lookups per seed
+        artist, so they aren't fetched automatically).
+      </p>
+
+      <div className="subtabs">
+        {SONG_SOURCES.map(s => (
+          <button
+            key={s.key}
+            className={`subtab ${source === s.key ? 'active' : ''}`}
+            onClick={() => setSource(s.key)}
+          >{s.label}</button>
+        ))}
+      </div>
+
+      <div style={{ marginBottom: 16 }}>
+        <button
+          className="btn btn-secondary btn-sm"
+          onClick={() => handleLoad(source)}
+          disabled={currentLoading || !seedCount}
+        >{currentLoading ? '⏳ Loading...' : (current ? '🔄 Refresh' : '▶ Load')}</button>
+      </div>
+
+      {!seedCount && <p style={{ color: '#888', fontSize: 14 }}>This playlist has no seed artists yet.</p>}
+      {currentError && <div className="alert alert-error">❌ {currentError}</div>}
+
+      {current?.warnings?.length > 0 && (
+        <div className="alert alert-error" style={{ marginBottom: 16 }}>
+          {current.warnings.map((w, i) => <div key={i}>⚠️ {w}</div>)}
+        </div>
+      )}
+
+      {current?.artists?.map(a => (
+        <div key={a.name} style={{ marginBottom: 20 }}>
+          <div style={{ fontWeight: 600, marginBottom: 8 }}>{a.name}</div>
+          {!a.tracks.length ? (
+            <p style={{ color: '#888', fontSize: 13, marginLeft: 12 }}>No tracks returned.</p>
+          ) : (
+            <div style={{ marginLeft: 12 }}>
+              {a.tracks.map((t, i) => (
+                <div key={i} style={{ display: 'flex', gap: 12, padding: '6px 0', borderBottom: '1px solid #222' }}>
+                  <span style={{ color: '#555', width: 24, flexShrink: 0, textAlign: 'right' }}>{i + 1}</span>
+                  <div style={{ flex: 1 }}>{t.name}</div>
+                  <div style={{ fontSize: 12, color: '#666' }}>{formatSignal(t)}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
+
+      {!current && !currentLoading && !currentError && seedCount > 0 && (
+        <p style={{ color: '#888', fontSize: 14 }}>Click Load above to fetch {SONG_SOURCES.find(s => s.key === source).label}'s top tracks for these seeds.</p>
       )}
     </div>
   );

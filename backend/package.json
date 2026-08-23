@@ -1,6 +1,6 @@
 {
   "name": "tunecraft-backend",
-  "version": "0.1.109",
+  "version": "0.1.110",
   "main": "src/index.js",
   "scripts": {
     "dev": "node --watch src/index.js",
