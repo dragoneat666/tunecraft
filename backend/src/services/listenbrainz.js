@@ -13,6 +13,34 @@ const MB_HEADERS = {
   'User-Agent': 'Tunecraft/0.1 ( https://github.com/dragoneat666/tunecraft )',
 };
 
+// ListenBrainz calls used to send no headers at all. That's apparently fine
+// for the labs.api.listenbrainz.org similar-artists lookup below, but the
+// newer api.listenbrainz.org/1/popularity/... endpoints (getTopRecordings-
+// ForArtist) come back with a flat, consistent "HTTP 401 Unauthorized" --
+// every single time, not intermittently -- despite ListenBrainz's own docs
+// describing auth as merely "recommended for higher rate limits" rather
+// than required for reads. Since the docs and the observed behavior
+// disagree, this covers both plausible explanations at once instead of
+// guessing which one it is: a real User-Agent (in case a bare/default one
+// is getting blocked by something in front of the API), plus an optional
+// user token sent as `Authorization: Token <token>` when one is configured
+// (in case the popularity endpoints genuinely do require it, docs
+// notwithstanding). LISTENBRAINZ_TOKEN is a free personal token from
+// https://listenbrainz.org/settings/ -- no paid tier, just a ListenBrainz
+// account. Left unset, requests go out exactly as before (User-Agent only,
+// no Authorization header), so this is a no-op for anyone who doesn't add
+// the env var.
+function lbHeaders(extra = {}) {
+  const headers = {
+    'User-Agent': 'Tunecraft/0.1 ( https://github.com/dragoneat666/tunecraft )',
+    ...extra,
+  };
+  if (process.env.LISTENBRAINZ_TOKEN) {
+    headers['Authorization'] = `Token ${process.env.LISTENBRAINZ_TOKEN}`;
+  }
+  return headers;
+}
+
 // ListenBrainz labs' similar-artists dataset needs a POST with a JSON array
 // body (their own docs recommend POST over GET). The valid "algorithm"
 // value is generated dynamically server-side from whatever similarity data
@@ -70,7 +98,7 @@ async function getSimilarArtistsByMbid(mbid) {
     try {
       const res = await fetchWithRetry('https://labs.api.listenbrainz.org/similar-artists/json', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: lbHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify([{ artist_mbids: [mbid], algorithm }]),
       }, { label: `ListenBrainz similar-artists (${algorithm})` });
       if (!res.ok) continue;
@@ -138,7 +166,7 @@ async function getGenres(mbid) {
 async function getTopRecordingsForArtist(mbid, limit = 30) {
   try {
     const url = `https://api.listenbrainz.org/1/popularity/top-recordings-for-artist/${mbid}`;
-    const res = await fetchWithRetry(url, {}, { label: `ListenBrainz top recordings (${mbid})` });
+    const res = await fetchWithRetry(url, { headers: lbHeaders() }, { label: `ListenBrainz top recordings (${mbid})` });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     const recordings = Array.isArray(data) ? data : [];
