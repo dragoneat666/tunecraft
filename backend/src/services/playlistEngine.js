@@ -2,6 +2,7 @@ const { db, getSetting } = require('../db');
 const plex = require('./plex');
 const songPopularity = require('./songPopularity');
 const similarityRanking = require('./similarityRanking');
+const playlistSharing = require('./playlistSharing');
 
 // Calculate how many tracks each seed artist gets based on weight
 // Default weight 5 = equal share
@@ -610,9 +611,21 @@ async function buildPlaylist(playlistId) {
 
   console.log(`[Engine] Playlist "${playlist.name}" built: ${finalTracks.length} tracks, ${similarArtistsFound.size} similar artists found`);
 
+  // Send the new song list to everyone who gets a copy of this playlist.
+  // A problem here (plex.tv down, one person's copy failing) never fails
+  // the build itself: the main playlist is already updated.
+  let sharing = null;
+  try {
+    sharing = await playlistSharing.syncCopies(playlistId);
+  } catch (err) {
+    console.warn(`[Engine] Couldn't send "${playlist.name}" to other users: ${err.message}`);
+    sharing = { error: err.message };
+  }
+
   return {
     trackCount: finalTracks.length,
     similarArtistsFound: similarArtistsFound.size,
+    sharing,
   };
 }
 

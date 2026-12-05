@@ -62,7 +62,7 @@ export default function LidarrMatchPicker({ recId, artistName, onClose, onAdded 
       <div
         onClick={e => e.stopPropagation()}
         className="card"
-        style={{ width: 520, maxHeight: '80vh', overflowY: 'auto', margin: 0 }}
+        style={{ width: 'min(520px, calc(100vw - 24px))', maxHeight: '80vh', overflowY: 'auto', margin: 0 }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
           <div className="card-title" style={{ marginBottom: 0 }}>Pick the right "{artistName}"</div>

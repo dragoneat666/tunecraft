@@ -23,6 +23,7 @@ Pandora-style radio playlist generator for Plex, powered by Plex's own similar-a
 - **Weekly refresh** — Auto-refreshes every Monday at 6am
 - **Sounds-alike tie-breaker** — Uses Plex's sonic analysis (Plex Pass) to favour similar artists that really sound like your seeds
 - **Fallbacks** — ListenBrainz and Deezer step in when Plex has no data for an artist
+- **Playlists for other users** — Each playlist can be copied into the accounts of the people your server is shared with (managed Plex Home users and friends), everyone by default. Pick who gets it on the playlist's "Who gets it" tab; copies update on every refresh, or right away with "Save & update now", and unchecked people have their copy removed
 
 ## Quick Start
 

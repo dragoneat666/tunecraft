@@ -60,6 +60,15 @@ export const api = {
   getSeedSongsListenBrainz: (playlistId) => apiFetch(`/playlists/${playlistId}/songs/listenbrainz`),
   getSeedSongsDeezer: (playlistId) => apiFetch(`/playlists/${playlistId}/songs/deezer`),
 
+  // Artist name suggestions from the Plex library, for the add-artist boxes.
+  searchArtists: (q) => apiFetch(`/artists/search?q=${encodeURIComponent(q)}`),
+
+  // Who gets a copy of a playlist in their own Plex account (Who gets it tab).
+  // Saving doesn't touch Plex; syncSharing ("Update now") sends it right away.
+  getSharing: (playlistId, fresh = false) => apiFetch(`/playlists/${playlistId}/sharing${fresh ? '?fresh=1' : ''}`),
+  saveSharing: (playlistId, body) => apiFetch(`/playlists/${playlistId}/sharing`, { method: 'PUT', body }),
+  syncSharing: (playlistId) => apiFetch(`/playlists/${playlistId}/sharing/sync`, { method: 'POST' }),
+
   // Settings
   getSettings: () => apiFetch('/settings'),
   updateSettings: (body) => apiFetch('/settings', { method: 'PUT', body }),

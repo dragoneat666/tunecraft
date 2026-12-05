@@ -52,6 +52,8 @@
 }
 .nav-link:hover { background: var(--bg-hover); color: var(--text); }
 .nav-link.active { background: var(--bg-card); color: var(--accent); }
+.nav-icon { margin-right: 6px; }
+.nav-label-short { display: none; }
 
 /* Main content */
 .main-content {
@@ -188,6 +190,7 @@
   border-bottom: 1px solid var(--border);
 }
 .seed-item:last-child { border-bottom: none; }
+.seed-item .weight-control { width: 200px; }
 .seed-name { flex: 1; font-weight: 500; }
 .seed-excluded { color: var(--danger); font-size: 12px; }
 
@@ -314,4 +317,71 @@
   gap: 10px;
   margin-bottom: 24px;
   flex-wrap: wrap;
+}
+
+.page-header { flex-wrap: wrap; gap: 12px; }
+
+/* Phones and narrow windows: the sidebar becomes a bar across the top
+   (sticky, icon over a short label), content uses the full width, tab rows
+   scroll sideways instead of squashing, and rows that held several controls
+   side by side are allowed to wrap. */
+@media (max-width: 768px) {
+  .app { flex-direction: column; }
+
+  .sidebar {
+    width: 100%;
+    flex-direction: row;
+    align-items: stretch;
+    gap: 2px;
+    padding: 6px 8px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    z-index: 50;
+  }
+  .sidebar-logo { padding: 0 6px 0 2px; }
+  .sidebar-logo .logo-text { display: none; }
+  .nav-link {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 2px;
+    font-size: 11px;
+    text-align: center;
+    white-space: nowrap;
+  }
+  .nav-icon { margin-right: 0; font-size: 18px; }
+  .nav-label { display: none; }
+  .nav-label-short { display: inline; }
+
+  .main-content { padding: 16px 12px 40px; overflow-y: visible; }
+  .page-header { align-items: flex-start; margin-bottom: 16px; }
+  .page-title { font-size: 20px; }
+  .card { padding: 14px; }
+  .grid { grid-template-columns: 1fr; }
+
+  .tabs {
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    margin-bottom: 16px;
+  }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { white-space: nowrap; flex-shrink: 0; padding: 10px 12px; }
+  .subtabs { flex-wrap: wrap; }
+
+  .seed-item { flex-wrap: wrap; }
+  .seed-item .seed-name { flex-basis: 100%; }
+  .seed-item .weight-control { width: auto; flex: 1; }
+  .rec-item { flex-wrap: wrap; }
+  .rec-info { flex-basis: 100%; }
+  .rec-actions { flex-wrap: wrap; }
+
+  /* Bigger tap targets; 16px text stops iPhones zooming in on a focused box */
+  .btn { padding: 10px 14px; }
+  .btn-sm { padding: 7px 10px; }
+  .form-input, .form-select { font-size: 16px; }
 }

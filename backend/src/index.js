@@ -46,6 +46,7 @@ app.use((req, res, next) => {
 app.use('/api/playlists', require('./routes/playlists'));
 app.use('/api/recommendations', require('./routes/recommendations'));
 app.use('/api/settings', require('./routes/settings'));
+app.use('/api/artists', require('./routes/artists'));
 
 // Health check
 app.get('/api/health', (req, res) => res.json({ ok: true, version: APP_VERSION }));

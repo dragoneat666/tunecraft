@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { api } from '../hooks/useApi';
+import ArtistInput from '../components/ArtistInput';
 
 export default function NewPlaylist() {
   const navigate = useNavigate();
@@ -92,7 +93,7 @@ export default function NewPlaylist() {
       <form onSubmit={handleCreate}>
         <div className="card">
           <div className="card-title">Playlist Type</div>
-          <div style={{ display: 'flex', gap: 12, marginBottom: 16 }}>
+          <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
             <button
               type="button"
               className={`btn ${seedType === 'artist' ? 'btn-primary' : 'btn-secondary'}`}
@@ -110,13 +111,7 @@ export default function NewPlaylist() {
               <div className="form-group">
                 <label className="form-label">Add seed artists</label>
                 <div style={{ display: 'flex', gap: 10 }}>
-                  <input
-                    className="form-input"
-                    placeholder="Artist name..."
-                    value={artistInput}
-                    onChange={e => setArtistInput(e.target.value)}
-                    onKeyDown={e => e.key === 'Enter' && (e.preventDefault(), addArtist())}
-                  />
+                  <ArtistInput value={artistInput} onChange={setArtistInput} onEnter={addArtist} />
                   <button type="button" className="btn btn-secondary" onClick={addArtist}>Add</button>
                 </div>
               </div>
@@ -130,7 +125,7 @@ export default function NewPlaylist() {
                   {seeds.map(seed => (
                     <div key={seed.artist_name} className="seed-item">
                       <div className="seed-name">{seed.artist_name}</div>
-                      <div className="weight-control" style={{ width: 200 }}>
+                      <div className="weight-control">
                         <input
                           type="range" min="0" max="10"
                           value={seed.weight}

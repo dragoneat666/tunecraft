@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { api } from '../hooks/useApi';
 import LidarrMatchPicker from '../components/LidarrMatchPicker';
+import ArtistInput from '../components/ArtistInput';
 
 function WeightLabel({ weight }) {
   if (weight === 0) return <span style={{ color: '#e05252', fontSize: 12 }}>Excluded</span>;
@@ -106,7 +107,8 @@ export default function PlaylistDetail() {
       setRebuilding(true);
       setError(null);
       const result = await api.rebuildPlaylist(id);
-      setSuccess(`Rebuilt: ${result.trackCount} tracks added`);
+      const shared = sharingSummaryText(result.sharing);
+      setSuccess(`Rebuilt: ${result.trackCount} tracks added${shared ? `. ${shared}` : ''}`);
       await load();
     } catch (err) {
       setError(err.message);
@@ -155,7 +157,7 @@ export default function PlaylistDetail() {
 
   async function handleDelete() {
     if (!confirm(`Delete playlist "${playlist.name}"?`)) return;
-    const deleteFromPlex = confirm('Also delete from Plex?');
+    const deleteFromPlex = confirm("Also delete it from Plex? This removes it from your account and from everyone you've sent it to.");
     try {
       await api.deletePlaylist(id, deleteFromPlex);
       navigate('/');
@@ -253,7 +255,7 @@ export default function PlaylistDetail() {
         <div>
           <Link to="/" style={{ color: '#888', fontSize: 14, textDecoration: 'none' }}>← Back</Link>
           <h1 className="page-title" style={{ marginTop: 8 }}>{playlist.name}</h1>
-          <div style={{ fontSize: 13, color: '#888', marginTop: 4, display: 'flex', gap: 16 }}>
+          <div style={{ fontSize: 13, color: '#888', marginTop: 4, display: 'flex', gap: '4px 16px', flexWrap: 'wrap' }}>
             <span>🎵 {playlist.tracks?.length || 0} tracks</span>
             <span>🌱 {playlist.seeds?.length || 0} seed artists</span>
             <span>🔄 {playlist.refresh_schedule}</span>
@@ -274,12 +276,13 @@ export default function PlaylistDetail() {
       {success && <div className="alert alert-success">✅ {success} <button onClick={() => setSuccess(null)} style={{ marginLeft: 8, background: 'none', border: 'none', color: 'inherit', cursor: 'pointer' }}>✕</button></div>}
 
       <div className="tabs">
-        {['seeds', 'recommendations', 'tracks', 'artists', 'songtest', 'settings'].map(t => (
+        {['seeds', 'recommendations', 'tracks', 'artists', 'sharing', 'songtest', 'settings'].map(t => (
           <button key={t} className={`tab ${tab === t ? 'active' : ''}`} onClick={() => setTab(t)}>
             {t === 'seeds' && `🌱 Seeds (${playlist.seeds?.length || 0})`}
             {t === 'recommendations' && `💡 Recommendations (${playlist.recommendations?.length || 0})`}
             {t === 'tracks' && `🎵 Tracks (${playlist.tracks?.length || 0})`}
             {t === 'artists' && `🎤 Artists (${artistCounts.length})`}
+            {t === 'sharing' && '👥 Who gets it'}
             {t === 'songtest' && '🧪 Song Test'}
             {t === 'settings' && '⚙️ Settings'}
           </button>
@@ -296,7 +299,7 @@ export default function PlaylistDetail() {
           {playlist.seeds?.map(seed => (
             <div key={seed.id} className="seed-item">
               <div className="seed-name">{seed.artist_name}</div>
-              <div className="weight-control" style={{ width: 200 }}>
+              <div className="weight-control">
                 <input
                   type="range" min="0" max="10"
                   value={seed.weight}
@@ -314,12 +317,7 @@ export default function PlaylistDetail() {
           ))}
 
           <form onSubmit={handleAddArtist} style={{ marginTop: 20, display: 'flex', gap: 10 }}>
-            <input
-              className="form-input"
-              placeholder="Add artist..."
-              value={newArtist}
-              onChange={e => setNewArtist(e.target.value)}
-            />
+            <ArtistInput value={newArtist} onChange={setNewArtist} placeholder="Add artist..." />
             <button type="submit" className="btn btn-primary" disabled={addingArtist || !newArtist.trim()}>
               {addingArtist ? 'Adding...' : 'Add'}
             </button>
@@ -474,6 +472,10 @@ export default function PlaylistDetail() {
         </div>
       )}
 
+      {tab === 'sharing' && (
+        <PlaylistSharing playlistId={id} />
+      )}
+
       {tab === 'songtest' && (
         <SongPopularityTest playlistId={id} seedCount={playlist.seeds?.length || 0} />
       )}
@@ -602,6 +604,211 @@ function SongPopularityTest({ playlistId, seedCount }) {
 
       {!current && !currentLoading && !currentError && seedCount > 0 && (
         <p style={{ color: '#888', fontSize: 14 }}>Click Load above to fetch {SONG_SOURCES.find(s => s.key === source).label}'s top tracks for these seeds.</p>
+      )}
+    </div>
+  );
+}
+
+// One line describing what happened to other users' copies, for the
+// Rebuild message and the Who gets it tab.
+function sharingSummaryText(s) {
+  if (!s) return '';
+  if (s.error) return `Couldn't send it to other users: ${s.error}`;
+  const parts = [];
+  if (s.updated) parts.push(`${s.updated} updated`);
+  if (s.created) parts.push(`${s.created} new`);
+  if (s.removed) parts.push(`${s.removed} removed`);
+  if (s.failed?.length) parts.push(`${s.failed.length} failed`);
+  if (s.skipped?.length) parts.push(`${s.skipped.length} skipped`);
+  if (!parts.length) return s.note || 'Other users: nothing to change';
+  return `Other users: ${parts.join(', ')}`;
+}
+
+// SQLite's CURRENT_TIMESTAMP is UTC without a "Z", which browsers would
+// otherwise read as local time.
+function formatSqliteTime(value) {
+  if (!value) return '';
+  const d = new Date(`${String(value).replace(' ', 'T')}Z`);
+  return Number.isNaN(d.getTime()) ? value : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+function sharingStatus(user, isPicked) {
+  const c = user.copy;
+  if (!user.hasMusic) return { text: "Can't see the music library", color: '#666' };
+  if (isPicked) {
+    if (c?.error) return { text: `⚠ ${c.error}`, color: '#e0a052' };
+    if (c?.hasCopy) return { text: `✓ Has it · updated ${formatSqliteTime(c.syncedAt)}`, color: '#1db954' };
+    return { text: 'Gets it on the next update', color: '#888' };
+  }
+  if (c?.hasCopy) return { text: 'Removed on the next update', color: '#e05252' };
+  return { text: '', color: '#666' };
+}
+
+// Who gets their own copy of this playlist in their Plex account. Saving only
+// records the choice; "Save & update now" also sends it (and deletes it from
+// anyone unchecked) straight away instead of waiting for the next refresh.
+function PlaylistSharing({ playlistId }) {
+  const [data, setData] = useState(null);
+  const [mode, setMode] = useState('all');
+  const [picked, setPicked] = useState(new Set());
+  const [dirty, setDirty] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(null); // 'save' | 'sync' | 'reload'
+  const [error, setError] = useState(null);
+  const [message, setMessage] = useState(null);
+  const [problems, setProblems] = useState([]);
+
+  function apply(d) {
+    setData(d);
+    setMode(d.mode);
+    setPicked(new Set(d.users.filter(u => u.selected).map(u => u.id)));
+    setDirty(false);
+  }
+
+  async function load(fresh = false) {
+    try {
+      setError(null);
+      if (fresh) setBusy('reload'); else setLoading(true);
+      apply(await api.getSharing(playlistId, fresh));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+      setBusy(null);
+    }
+  }
+
+  useEffect(() => { load(); }, [playlistId]);
+
+  const users = data?.users || [];
+  const musicUsers = users.filter(u => u.hasMusic);
+  const groups = [
+    { key: 'home', label: 'Family (Plex Home)', users: users.filter(u => u.home) },
+    { key: 'friends', label: 'Friends', users: users.filter(u => !u.home) },
+  ].filter(g => g.users.length);
+
+  function toggleEveryone(checked) {
+    if (checked) {
+      setMode('all');
+      setPicked(new Set(musicUsers.map(u => u.id)));
+    } else {
+      setMode('selected');
+    }
+    setDirty(true);
+  }
+
+  // Changing anyone by hand switches from "everyone" to a picked list, so
+  // people the server is shared with later don't get it automatically.
+  function setUsers(ids, on) {
+    const next = new Set(picked);
+    for (const id of ids) on ? next.add(id) : next.delete(id);
+    setPicked(next);
+    setMode('selected');
+    setDirty(true);
+  }
+
+  async function save(andSync) {
+    try {
+      setError(null);
+      setMessage(null);
+      setProblems([]);
+      setBusy(andSync ? 'sync' : 'save');
+      const body = mode === 'all' ? { mode: 'all' } : { mode: 'selected', userIds: [...picked] };
+      const saved = await api.saveSharing(playlistId, body);
+      if (saved?.users) apply(saved); else setDirty(false);
+      if (andSync) {
+        const result = await api.syncSharing(playlistId);
+        apply(result.sharing);
+        setMessage(sharingSummaryText(result.summary));
+        setProblems([...(result.summary.failed || []), ...(result.summary.skipped || [])]);
+      } else {
+        setMessage('Saved. Plex changes happen on the next refresh, or press Save & update now.');
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  if (loading) return <div className="loading">Loading users from Plex...</div>;
+
+  const pickedCount = musicUsers.filter(u => picked.has(u.id)).length;
+
+  return (
+    <div className="card">
+      <div className="card-title">Who gets this playlist</div>
+      <p style={{ fontSize: 13, color: '#888', marginBottom: 16, lineHeight: 1.6 }}>
+        Your main account always has this playlist. Everyone checked gets their own copy in their Plex
+        account with the same songs, updated every time the playlist rebuilds. Unchecking someone deletes
+        their copy at the next update. <strong style={{ color: '#ccc' }}>Save &amp; update now</strong> sends
+        the current songs (and any removals) right away, without rebuilding.
+      </p>
+
+      {error && <div className="alert alert-error">❌ {error}</div>}
+      {message && <div className="alert alert-success">✅ {message}</div>}
+      {problems.length > 0 && (
+        <div className="alert alert-error">
+          {problems.map(p => <div key={p.user}>⚠ {p.user}: {p.error}</div>)}
+        </div>
+      )}
+
+      {data && (
+        <>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0', borderBottom: '1px solid #2a2a2a', cursor: 'pointer' }}>
+            <input type="checkbox" checked={mode === 'all'} onChange={e => toggleEveryone(e.target.checked)} />
+            <span style={{ fontWeight: 600 }}>Everyone</span>
+            <span style={{ fontSize: 12, color: '#888' }}>including people you share the server with later</span>
+          </label>
+
+          {groups.map(group => (
+            <div key={group.key} style={{ marginTop: 16 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                <div className="section-title" style={{ margin: 0 }}>{group.label}</div>
+                <button type="button" className="btn btn-secondary btn-sm"
+                  onClick={() => setUsers(group.users.filter(u => u.hasMusic).map(u => u.id), true)}>All</button>
+                <button type="button" className="btn btn-secondary btn-sm"
+                  onClick={() => setUsers(group.users.map(u => u.id), false)}>None</button>
+              </div>
+              {group.users.map(u => {
+                const isPicked = picked.has(u.id);
+                const status = sharingStatus(u, isPicked);
+                return (
+                  <label key={u.id} style={{ display: 'flex', alignItems: 'center', gap: '2px 10px', flexWrap: 'wrap', padding: '6px 0', cursor: u.hasMusic ? 'pointer' : 'default', opacity: u.hasMusic ? 1 : 0.5 }}>
+                    <input type="checkbox" checked={isPicked} disabled={!u.hasMusic}
+                      onChange={e => setUsers([u.id], e.target.checked)} />
+                    <span style={{ minWidth: 140 }}>{u.title}</span>
+                    <span style={{ fontSize: 12, color: status.color }}>{status.text}</span>
+                  </label>
+                );
+              })}
+            </div>
+          ))}
+
+          {data.formerUsers?.length > 0 && (
+            <p style={{ fontSize: 12, color: '#888', marginTop: 12 }}>
+              Also has an old copy, but the server is no longer shared with them: {data.formerUsers.join(', ')}.
+              Tunecraft can't reach their account, so it will just stop tracking those copies.
+            </p>
+          )}
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 20, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-primary" onClick={() => save(true)} disabled={!!busy}>
+              {busy === 'sync' ? '⏳ Updating...' : '🔄 Save & update now'}
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={() => save(false)} disabled={!!busy || !dirty}>
+              {busy === 'save' ? 'Saving...' : 'Save'}
+            </button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => load(true)} disabled={!!busy}
+              title="Re-read the list of people from Plex">
+              {busy === 'reload' ? 'Reloading...' : '↻ Reload people'}
+            </button>
+            <span style={{ fontSize: 12, color: dirty ? '#e0a052' : '#888' }}>
+              {mode === 'all' ? `Everyone (${pickedCount})` : `${pickedCount} of ${musicUsers.length} people`}
+              {dirty ? ' · not saved yet' : ''}
+            </span>
+          </div>
+        </>
       )}
     </div>
   );

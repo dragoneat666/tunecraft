@@ -8,6 +8,7 @@ const listenbrainz = require('../services/listenbrainz');
 const deezer = require('../services/deezer');
 const similarityRanking = require('../services/similarityRanking');
 const songPopularity = require('../services/songPopularity');
+const playlistSharing = require('../services/playlistSharing');
 
 // Fetch Lidarr's current artist list once and return a lowercase name set,
 // so callers can flag recommendations that are already in Lidarr without
@@ -213,6 +214,15 @@ router.delete('/:id', async (req, res) => {
       await plex.deletePlaylist(playlist.plex_playlist_key);
     } catch (err) {
       console.warn('[Routes] Failed to delete from Plex:', err.message);
+    }
+  }
+  // Deleting from Plex also deletes everyone else's copy. Kept in Plex means
+  // their copies stay too (they just stop being updated).
+  if (deleteFromPlex === 'true') {
+    try {
+      await playlistSharing.deleteAllCopies(playlist.id);
+    } catch (err) {
+      console.warn("[Routes] Failed to delete other users' copies:", err.message);
     }
   }
 
@@ -540,6 +550,54 @@ router.post('/:id/banned-artists', (req, res) => {
   ).run(req.params.id, artist_name);
 
   res.status(201).json({ ok: true, removedSeed });
+});
+
+// GET /api/playlists/:id/sharing - everyone the Plex server is shared with,
+// whether each person gets a copy of this playlist, and the state of their
+// copy. ?fresh=1 re-reads the user list from plex.tv instead of the
+// 5-minute cache.
+router.get('/:id/sharing', async (req, res) => {
+  try {
+    const sharing = await playlistSharing.getSharing(req.params.id, { fresh: req.query.fresh === '1' });
+    if (!sharing) return res.status(404).json({ error: 'Playlist not found' });
+    res.json(sharing);
+  } catch (err) {
+    console.error('[Routes] Sharing lookup failed:', err.message);
+    res.status(502).json({ error: `Couldn't get the user list from Plex: ${err.message}` });
+  }
+});
+
+// PUT /api/playlists/:id/sharing - save who gets it. Body: { mode: 'all' }
+// or { mode: 'selected', userIds: [...] }. Nothing changes in Plex until the
+// next build or POST /sharing/sync.
+router.put('/:id/sharing', async (req, res) => {
+  const playlist = db.prepare('SELECT id FROM playlists WHERE id = ?').get(req.params.id);
+  if (!playlist) return res.status(404).json({ error: 'Playlist not found' });
+  const { mode, userIds } = req.body || {};
+  if (mode !== 'all' && mode !== 'selected') return res.status(400).json({ error: "mode must be 'all' or 'selected'" });
+  if (mode === 'selected' && !Array.isArray(userIds)) return res.status(400).json({ error: 'userIds must be a list' });
+  playlistSharing.saveSharing(playlist.id, mode, userIds);
+  try {
+    res.json(await playlistSharing.getSharing(playlist.id));
+  } catch (err) {
+    res.json({ ok: true, warning: `Saved, but couldn't reload the user list: ${err.message}` });
+  }
+});
+
+// POST /api/playlists/:id/sharing/sync - "Update now": send the current song
+// list to everyone who should have it and delete it from anyone unchecked,
+// without rebuilding the playlist.
+router.post('/:id/sharing/sync', async (req, res) => {
+  const playlist = db.prepare('SELECT id FROM playlists WHERE id = ?').get(req.params.id);
+  if (!playlist) return res.status(404).json({ error: 'Playlist not found' });
+  try {
+    const summary = await playlistSharing.syncCopies(playlist.id, { fresh: true });
+    const sharing = await playlistSharing.getSharing(playlist.id);
+    res.json({ ok: true, summary, sharing });
+  } catch (err) {
+    console.error('[Routes] Sharing update failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // DELETE /api/playlists/:id/banned-artists/:artistName - undo a ban. Not

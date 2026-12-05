@@ -3,9 +3,14 @@ const fetch = require('node-fetch');
 const PLEX_URL = () => process.env.PLEX_URL?.replace(/\/$/, '');
 const PLEX_TOKEN = () => process.env.PLEX_TOKEN;
 
-function plexHeaders() {
+// Every request goes out with the main (server owner) account's token unless
+// a caller passes another one. The playlist functions below accept an
+// optional token so the same code can write a copy of a playlist into
+// another user's account (see services/playlistSharing.js): Plex puts a
+// playlist in whichever account's token created it.
+function plexHeaders(token = PLEX_TOKEN()) {
   return {
-    'X-Plex-Token': PLEX_TOKEN(),
+    'X-Plex-Token': token,
     'Accept': 'application/json',
     'X-Plex-Client-Identifier': 'tunecraft',
     'X-Plex-Product': 'Tunecraft',
@@ -37,41 +42,49 @@ function buildItemsUri(machineId, trackRatingKeys) {
   return `server://${machineId}/com.plexapp.plugins.library/library/metadata/${trackRatingKeys.join(',')}`;
 }
 
-async function plexGet(path) {
-  const url = `${PLEX_URL()}${path}${path.includes('?') ? '&' : '?'}X-Plex-Token=${PLEX_TOKEN()}`;
-  const res = await fetch(url, { headers: plexHeaders() });
-  if (!res.ok) throw new Error(`Plex API error ${res.status}: ${path}`);
+// Errors carry the HTTP status so callers can tell "that playlist is gone"
+// (404) apart from other failures.
+function plexError(res, path) {
+  const err = new Error(`Plex API error ${res.status}: ${path}`);
+  err.status = res.status;
+  return err;
+}
+
+function plexUrl(path, token) {
+  return `${PLEX_URL()}${path}${path.includes('?') ? '&' : '?'}X-Plex-Token=${token}`;
+}
+
+async function plexGet(path, token = PLEX_TOKEN()) {
+  const res = await fetch(plexUrl(path, token), { headers: plexHeaders(token) });
+  if (!res.ok) throw plexError(res, path);
   return res.json();
 }
 
-async function plexPost(path, body = null) {
-  const url = `${PLEX_URL()}${path}${path.includes('?') ? '&' : '?'}X-Plex-Token=${PLEX_TOKEN()}`;
-  const res = await fetch(url, {
+async function plexPost(path, body = null, token = PLEX_TOKEN()) {
+  const res = await fetch(plexUrl(path, token), {
     method: 'POST',
-    headers: { ...plexHeaders(), 'Content-Type': 'application/json' },
+    headers: { ...plexHeaders(token), 'Content-Type': 'application/json' },
     body: body ? JSON.stringify(body) : null,
   });
-  if (!res.ok) throw new Error(`Plex API error ${res.status}: ${path}`);
+  if (!res.ok) throw plexError(res, path);
   const text = await res.text();
   return text ? JSON.parse(text) : {};
 }
 
-async function plexPut(path, body = null) {
-  const url = `${PLEX_URL()}${path}${path.includes('?') ? '&' : '?'}X-Plex-Token=${PLEX_TOKEN()}`;
-  const res = await fetch(url, {
+async function plexPut(path, body = null, token = PLEX_TOKEN()) {
+  const res = await fetch(plexUrl(path, token), {
     method: 'PUT',
-    headers: { ...plexHeaders(), 'Content-Type': 'application/json' },
+    headers: { ...plexHeaders(token), 'Content-Type': 'application/json' },
     body: body ? JSON.stringify(body) : null,
   });
-  if (!res.ok) throw new Error(`Plex API error ${res.status}: ${path}`);
+  if (!res.ok) throw plexError(res, path);
   const text = await res.text();
   return text ? JSON.parse(text) : {};
 }
 
-async function plexDelete(path) {
-  const url = `${PLEX_URL()}${path}${path.includes('?') ? '&' : '?'}X-Plex-Token=${PLEX_TOKEN()}`;
-  const res = await fetch(url, { method: 'DELETE', headers: plexHeaders() });
-  if (!res.ok) throw new Error(`Plex API error ${res.status}: ${path}`);
+async function plexDelete(path, token = PLEX_TOKEN()) {
+  const res = await fetch(plexUrl(path, token), { method: 'DELETE', headers: plexHeaders(token) });
+  if (!res.ok) throw plexError(res, path);
 }
 
 // Get all music libraries
@@ -284,9 +297,10 @@ async function searchTrack(artistName, trackTitle) {
   ) || null;
 }
 
-// Get all playlists from Plex
-async function getAllPlaylists() {
-  const data = await plexGet('/playlists?playlistType=audio');
+// Get all audio playlists from Plex (the main account's, unless another
+// user's token is passed)
+async function getAllPlaylists(token) {
+  const data = await plexGet('/playlists?playlistType=audio', token);
   return data?.MediaContainer?.Metadata || [];
 }
 
@@ -328,12 +342,15 @@ async function getMachineId() {
   return data?.MediaContainer?.machineIdentifier;
 }
 
-// Create a new playlist in Plex
-async function createPlaylist(title, trackRatingKeys) {
+// Create a new playlist in Plex. Pass another user's token to create it in
+// that user's account instead of the main one.
+async function createPlaylist(title, trackRatingKeys, token) {
   const machineId = await getMachineId();
   const items = buildItemsUri(machineId, trackRatingKeys);
   const data = await plexPost(
-    `/playlists?type=audio&title=${encodeURIComponent(title)}&smart=0&uri=${encodeURIComponent(items)}`
+    `/playlists?type=audio&title=${encodeURIComponent(title)}&smart=0&uri=${encodeURIComponent(items)}`,
+    null,
+    token
   );
   const created = data?.MediaContainer?.Metadata?.[0] || null;
   // Diagnostic: Plex's create-playlist response includes leafCount (item
@@ -344,8 +361,9 @@ async function createPlaylist(title, trackRatingKeys) {
   return created;
 }
 
-// Replace all items in an existing playlist
-async function updatePlaylistItems(playlistKey, trackRatingKeys) {
+// Replace all items in an existing playlist (another user's, if their token
+// is passed)
+async function updatePlaylistItems(playlistKey, trackRatingKeys, token) {
   const machineId = await getMachineId();
   const items = buildItemsUri(machineId, trackRatingKeys);
   // playlistKey (as stored from Plex's own "key" field) already ends in
@@ -361,17 +379,23 @@ async function updatePlaylistItems(playlistKey, trackRatingKeys) {
   // server logs after the fact.
   console.log(`[Plex] Updating playlist ${basePath}: clearing existing items, then adding ${trackRatingKeys.length} track(s)`);
   // Clear existing items
-  await plexDelete(`${basePath}/items`);
+  await plexDelete(`${basePath}/items`, token);
   // Add new items
-  await plexPut(`${basePath}/items?uri=${encodeURIComponent(items)}`);
+  await plexPut(`${basePath}/items?uri=${encodeURIComponent(items)}`, null, token);
   console.log(`[Plex] Updated playlist ${basePath} successfully (${trackRatingKeys.length} track(s))`);
 }
 
-// Delete a playlist
-async function deletePlaylist(playlistKey) {
-  // This function has exactly one call site in the whole codebase (the
-  // DELETE /api/playlists/:id route, and only when deleteFromPlex=true) —
-  // which makes it the prime suspect any time a Plex playlist vanishes
+// Delete a playlist. With another user's token, deletes that user's copy
+// (see services/playlistSharing.js), which is logged on one line there;
+// the main account's own playlists keep the loud logging below.
+async function deletePlaylist(playlistKey, token) {
+  if (token) {
+    await plexDelete(playlistBasePath(playlistKey), token);
+    return;
+  }
+  // For the main account, this has exactly one caller in the whole codebase
+  // (the DELETE /api/playlists/:id route, and only when deleteFromPlex=true)
+  // — which makes it the prime suspect any time a Plex playlist vanishes
   // without anyone remembering deleting it. Logging every call here, with
   // a stack trace, means if it ever fires from somewhere unexpected (or
   // more often than a human is actually clicking delete), that's captured
@@ -402,6 +426,7 @@ async function testConnection() {
 
 module.exports = {
   getMusicLibraries,
+  getArtistIndex,
   findArtist,
   searchTracksByArtist,
   getSimilarArtists,
@@ -411,6 +436,7 @@ module.exports = {
   getRadioPlaylists,
   findPlaylistByTitle,
   getPlaylistItems,
+  getMachineId,
   createPlaylist,
   updatePlaylistItems,
   deletePlaylist,

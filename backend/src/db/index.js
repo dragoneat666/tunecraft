@@ -36,6 +36,7 @@ function initDb() {
       track_count INTEGER NOT NULL DEFAULT 100,
       track_pool_size INTEGER NOT NULL DEFAULT 30,
       refresh_schedule TEXT NOT NULL DEFAULT 'weekly',
+      share_mode TEXT NOT NULL DEFAULT 'all', -- who gets a copy: 'all' | 'selected' (see playlist_share_users)
       last_refreshed_at DATETIME,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -143,6 +144,30 @@ function initDb() {
       UNIQUE(playlist_id, artist_name)
     );
 
+    -- Who gets a copy of a playlist when playlists.share_mode = 'selected'
+    -- (with 'all', everyone the server is shared with gets one). See
+    -- services/playlistSharing.js.
+    CREATE TABLE IF NOT EXISTS playlist_share_users (
+      playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+      plex_user_id TEXT NOT NULL,
+      PRIMARY KEY (playlist_id, plex_user_id)
+    );
+
+    -- The copy of a playlist in each other user's Plex account, so it can be
+    -- updated or deleted later. error holds the last problem sending it.
+    CREATE TABLE IF NOT EXISTS playlist_user_copies (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+      plex_user_id TEXT NOT NULL,
+      user_title TEXT,
+      plex_playlist_key TEXT,
+      plex_playlist_id TEXT,
+      track_count INTEGER,
+      synced_at DATETIME,
+      error TEXT,
+      UNIQUE(playlist_id, plex_user_id)
+    );
+
     -- Insert default settings if not present
     INSERT OR IGNORE INTO settings (key, value) VALUES
       ('default_track_count', '100'),
@@ -228,6 +253,11 @@ function initDb() {
   addColumnIfMissing('playlist_tracks', 'popularity', 'popularity INTEGER');
   addColumnIfMissing('playlist_tracks', 'popularity_source', 'popularity_source TEXT');
   db.prepare("DELETE FROM settings WHERE key = 'audiomuse_enabled'").run();
+
+  // Migration (0.3.0): playlists can be copied to other Plex users.
+  // 'all' = everyone the server is shared with (the default, so existing
+  // playlists go to everyone too); 'selected' = only playlist_share_users.
+  addColumnIfMissing('playlists', 'share_mode', "share_mode TEXT NOT NULL DEFAULT 'all'");
 
   console.log('[DB] Database initialized');
 }
