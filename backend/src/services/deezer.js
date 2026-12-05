@@ -1,10 +1,13 @@
 const { fetchWithRetry } = require('./httpRetry');
 
-// Comparison-only service, same spirit as listenbrainz.js's MusicBrainz +
-// ListenBrainz similar-artist lookups: looks up an artist's top tracks on
-// Deezer on demand, for the temporary Song Test tab's Deezer sub-tab.
-// Nothing here writes to the database, touches Plex, or touches Lidarr --
-// see routes/playlists.js's GET /:id/songs/deezer.
+// Fallback source. Plex's own data is the main source for both similar
+// artists and an artist's best songs; Deezer is used when Plex has nothing:
+//   - getRelatedArtists(): similar artists when Plex has no similar-artist
+//     list for a seed (see similarityRanking.js).
+//   - getTopTracks(): best songs when neither Plex nor ListenBrainz has
+//     popularity data for an artist (see songPopularity.js), plus the Song
+//     Test tab's Deezer sub-tab.
+// Nothing here writes to the database, touches Plex, or touches Lidarr.
 //
 // Deezer's public API needs no API key or app registration for read-only
 // search and artist/top-tracks lookups -- unlike Spotify (which removed
@@ -18,7 +21,7 @@ const BASE_URL = 'https://api.deezer.com';
 
 // Resolve an artist name to a Deezer artist ID via search. Returns null
 // (not a throw) on no match / request failure -- same fail-soft "let the
-// caller decide" pattern lastfm.js and listenbrainz.js use, so one bad seed
+// caller decide" pattern listenbrainz.js uses, so one bad seed
 // artist doesn't blow up the whole comparison.
 async function searchArtist(artistName) {
   try {
@@ -77,4 +80,28 @@ async function getTopTracks(artistName, limit = 30) {
   return { name: resolved.name, id: resolved.id, tracks, lookupFailed: false };
 }
 
-module.exports = { searchArtist, getTopTracksByArtistId, getTopTracks };
+// Deezer's "related artists" for an artist, best match first (up to 20).
+// Like Plex's similar list, there's no similarity number -- only the order.
+// Returns { name, id, results: [{ name, rank }] }, or null if the artist
+// couldn't be found on Deezer or the lookup failed.
+async function getRelatedArtists(artistName) {
+  const resolved = await searchArtist(artistName);
+  if (!resolved) return null;
+  try {
+    const url = `${BASE_URL}/artist/${resolved.id}/related?limit=50`;
+    const res = await fetchWithRetry(url, {}, { label: `Deezer related artists (artist ${resolved.id})` });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (data.error) throw new Error(data.error.message || 'Deezer API error');
+    const results = (data.data || [])
+      .map(a => a.name)
+      .filter(Boolean)
+      .map((name, i) => ({ name, rank: i + 1 }));
+    return { name: resolved.name, id: resolved.id, results };
+  } catch (err) {
+    console.warn(`[Deezer] Failed to get related artists for "${resolved.name}":`, err.message);
+    return null;
+  }
+}
+
+module.exports = { searchArtist, getTopTracksByArtistId, getTopTracks, getRelatedArtists };

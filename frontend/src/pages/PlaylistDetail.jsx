@@ -26,18 +26,26 @@ const GENRE_SKIP_REASON_TEXT = {
 // either a `recommendations` row or a `playlist_artist_stats` row -- both
 // tables use the same column names for the combined-score breakdown (see
 // db/index.js), so one formatter covers both.
-//   "100.0% match - last.fm 90.0% - Listenbrainz: 95.0% - +10 corroboration,
-//    3 seeds · genre ✓ match · via Avenged Sevenfold, Shinedown, Volbeat"
-// Last.fm and ListenBrainz always show a segment each -- "N/A" when that
-// source simply had no data for this artist, so a missing source reads as
-// "we checked and it wasn't there" rather than being silently dropped
-// (indistinguishable from "we never asked"). Genre always shows a segment
-// too: either the match/mismatch result, or a specific reason it wasn't
-// checked at all (see GENRE_SKIP_REASON_TEXT above).
+//   "88.0% match - Plex 85.0% - ListenBrainz 87.0% - sounds alike +2.4 -
+//    +5 corroboration, 2 seeds · genre ✓ match · via Shinedown, Volbeat"
+// Plex (or Deezer, when it stood in for Plex) and ListenBrainz always show
+// a segment each -- "not in top 30" / "N/A" when that source didn't list
+// this artist, so a missing source reads as "we checked and it wasn't
+// there" rather than being silently dropped. Genre always shows a segment too:
+// either the match/mismatch result, or a specific reason it wasn't checked
+// at all (see GENRE_SKIP_REASON_TEXT above). Rows from before the switch
+// away from Last.fm have no Plex/Deezer numbers until the next rebuild.
 function formatMatchLine(row) {
   const bits = [`${(row.similarity_score * 100).toFixed(1)}% match`];
-  bits.push(`last.fm ${row.lastfm_pct != null ? row.lastfm_pct.toFixed(1) + '%' : 'N/A'}`);
-  bits.push(`Listenbrainz: ${row.lb_pct != null ? row.lb_pct.toFixed(1) + '%' : 'N/A'}`);
+  if (row.deezer_pct != null && row.plex_pct == null) {
+    bits.push(`Deezer ${row.deezer_pct.toFixed(1)}%`);
+  } else {
+    // Not on the seed's Plex list (only ~30 long) -- counted as just below
+    // the end of the list when blending, see similarityRanking.js.
+    bits.push(`Plex ${row.plex_pct != null ? row.plex_pct.toFixed(1) + '%' : 'not in top 30'}`);
+  }
+  bits.push(`ListenBrainz ${row.lb_pct != null ? row.lb_pct.toFixed(1) + '%' : 'N/A'}`);
+  if (row.sonic_bonus > 0) bits.push(`sounds alike +${row.sonic_bonus.toFixed(1)}`);
   if (row.corroboration_bonus > 0) bits.push(`+${row.corroboration_bonus} corroboration, ${row.corroborating_seeds} seeds`);
   let line = bits.join(' - ');
   const tail = [];
@@ -47,6 +55,22 @@ function formatMatchLine(row) {
   if (row.via_seeds) tail.push(`via ${row.via_seeds}`);
   if (tail.length) line += (line ? ' · ' : '') + tail.join(' · ');
   return line;
+}
+
+// The number a song was ranked by, in its source's own terms: Plex's
+// popularity is a play count, ListenBrainz's a listen count, Deezer's an
+// internal rank. Returns null when there's nothing worth showing.
+function compactNumber(n) {
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${Math.round(n / 1e3)}k`;
+  return String(n);
+}
+function formatPopularity(popularity, source) {
+  if (!popularity || !source) return null;
+  if (source === 'plex') return `${compactNumber(popularity)} plays`;
+  if (source === 'listenbrainz') return `${compactNumber(popularity)} listens`;
+  if (source === 'deezer') return `Deezer rank ${compactNumber(popularity)}`;
+  return null;
 }
 
 export default function PlaylistDetail() {
@@ -307,11 +331,12 @@ export default function PlaylistDetail() {
         <div className="card">
           <div className="card-title">Similar Artist Recommendations</div>
           <p style={{ fontSize: 13, color: '#888', marginBottom: 16 }}>
-            Blends Last.fm + ListenBrainz into one score per artist, with a bonus when more than one of your
-            seeds agrees and a MusicBrainz genre sanity check (soft penalty on a mismatch, never a hard
-            cutoff). Artists similar to your seeds that are already in your Plex library and score high
-            enough get added to this playlist automatically — these didn't. Refreshes when you rebuild, when
-            the playlist is created, and on its weekly schedule.
+            Blends Plex's own similar-artist list (Deezer's when Plex has none) with ListenBrainz into one
+            score per artist, with a bonus when more than one of your seeds agrees, a small nudge when Plex's
+            sonic analysis says they sound alike, and a MusicBrainz genre sanity check (soft penalty on a
+            mismatch, never a hard cutoff). Artists similar to your seeds that are already in your Plex
+            library and score high enough get added to this playlist automatically — these didn't. Refreshes
+            when you rebuild, when the playlist is created, and on its weekly schedule.
           </p>
           {!playlist.recommendations?.length ? (
             <p style={{ color: '#888', fontSize: 14 }}>No recommendations yet. Rebuild the playlist to generate them.</p>
@@ -387,9 +412,9 @@ export default function PlaylistDetail() {
                     <div style={{ fontWeight: 500 }}>{track.track_title}</div>
                     <div style={{ fontSize: 12, color: '#888' }}>{track.artist_name} · {track.album_name}</div>
                   </div>
-                  {track.lastfm_playcount > 0 && (
+                  {formatPopularity(track.popularity, track.popularity_source) && (
                     <div style={{ fontSize: 12, color: '#666' }}>
-                      {(track.lastfm_playcount / 1000).toFixed(0)}k plays
+                      {formatPopularity(track.popularity, track.popularity_source)}
                     </div>
                   )}
                 </div>
@@ -460,22 +485,20 @@ export default function PlaylistDetail() {
   );
 }
 
-// Temporary comparison tab: shows top tracks per SEED artist (not the
-// auto-included similar artists -- deliberately out of scope, see the
-// backend route's own comment) from each of the three sources under
-// consideration for expanding song popularity beyond Last.fm alone. Purely
-// for eyeballing real output side by side -- nothing here is wired into
-// buildPlaylist, and nothing is written to the database. Each sub-tab is
-// fetched on demand (not automatically) since the ListenBrainz and Deezer
-// lookups make real external API calls per seed artist.
+// Comparison tab: best songs per SEED artist (not the auto-included similar
+// artists -- see the backend route's own comment). The Plex sub-tab is the
+// exact pool buildPlaylist samples from; ListenBrainz and Deezer are its
+// fallbacks, shown raw for comparison. Nothing is written to the database.
+// Each sub-tab is fetched on demand (not automatically) since the
+// ListenBrainz and Deezer lookups make real external API calls per seed.
 const SONG_SOURCES = [
-  { key: 'lastfm', label: 'Last.fm', loader: 'getSeedSongsLastfm' },
+  { key: 'plex', label: 'Plex (used for builds)', loader: 'getSeedSongsPlex' },
   { key: 'listenbrainz', label: 'ListenBrainz', loader: 'getSeedSongsListenBrainz' },
   { key: 'deezer', label: 'Deezer', loader: 'getSeedSongsDeezer' },
 ];
 
 function SongPopularityTest({ playlistId, seedCount }) {
-  const [source, setSource] = useState('lastfm');
+  const [source, setSource] = useState('plex');
   // Cached per source so switching sub-tabs back and forth doesn't re-fire
   // the external lookups -- only the Refresh button does that.
   const [dataBySource, setDataBySource] = useState({});
@@ -501,15 +524,13 @@ function SongPopularityTest({ playlistId, seedCount }) {
   const currentLoading = loadingSource === source;
 
   // The secondary numeric signal shown next to each track title differs per
-  // source, since each API expresses "popularity" differently: Last.fm
-  // gives a raw playcount, ListenBrainz gives real listen/user counts, and
-  // Deezer gives an internal rank. Showing the source's own native number
-  // rather than trying to normalize them onto one scale is deliberate here
-  // -- this tab is for eyeballing what each source actually returns, not
-  // for presenting a finished blended metric.
+  // source, since each expresses "popularity" differently: Plex gives a play
+  // count, ListenBrainz gives real listen/user counts, and Deezer gives an
+  // internal rank. Showing the source's own native number rather than
+  // normalizing them onto one scale is deliberate.
   function formatSignal(track) {
-    if (source === 'lastfm') {
-      return track.playcount != null ? `${track.playcount.toLocaleString()} plays` : 'no playcount';
+    if (source === 'plex') {
+      return formatPopularity(track.popularity, track.popularitySource) || 'no popularity data';
     }
     if (source === 'listenbrainz') {
       if (track.listenCount == null) return 'no listen data';
@@ -524,13 +545,13 @@ function SongPopularityTest({ playlistId, seedCount }) {
 
   return (
     <div className="card">
-      <div className="card-title">🧪 Song Test (temporary)</div>
+      <div className="card-title">🧪 Song Test</div>
       <p style={{ fontSize: 13, color: '#888', marginBottom: 16 }}>
-        Top tracks for this playlist's {seedCount} seed artist{seedCount !== 1 ? 's' : ''} only — not the
-        auto-included similar artists — from each source under consideration for expanding song popularity
-        beyond Last.fm alone. Comparison only: nothing here is saved or used to build the playlist. Click a
-        source, then Load/Refresh to run it (ListenBrainz and Deezer make real external lookups per seed
-        artist, so they aren't fetched automatically).
+        Best songs for this playlist's {seedCount} seed artist{seedCount !== 1 ? 's' : ''} only — not the
+        auto-included similar artists. The Plex tab is exactly the pool each refresh picks songs from: the
+        songs you own, ranked by Plex's popularity numbers (falling back to ListenBrainz, then Deezer, when
+        Plex has too little data). ListenBrainz and Deezer are shown raw for comparison. Nothing here is
+        saved. Click a source, then Load/Refresh to run it.
       </p>
 
       <div className="subtabs">
@@ -635,7 +656,7 @@ function PlaylistSettings({ playlist, onUpdate }) {
           <input type="number" min="5" max="100" className="form-input"
             value={poolSize} onChange={e => setPoolSize(e.target.value)} />
           <div style={{ fontSize: 12, color: '#666', marginTop: 4 }}>
-            Top N songs from Last.fm to sample from per artist (songs are randomly sampled from this pool so the playlist varies on each refresh)
+            Each artist's top N songs (by Plex's popularity numbers) to sample from (songs are randomly sampled from this pool so the playlist varies on each refresh)
           </div>
         </div>
         <div className="form-group">

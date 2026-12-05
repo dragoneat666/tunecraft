@@ -1,10 +1,12 @@
 const fetch = require('node-fetch');
 const { fetchWithRetry } = require('./httpRetry');
 
-// This service is comparison-only right now: it looks up similar artists via
-// MusicBrainz + ListenBrainz on demand for the ListenBrainz tab in the
-// Recommendations UI. Nothing here writes to the database, touches Plex, or
-// touches Lidarr -- see routes/playlists.js's GET /:id/similar/listenbrainz.
+// MusicBrainz + ListenBrainz lookups: similar artists (the second opinion
+// blended with Plex's own list in similarityRanking.js), MusicBrainz genre
+// tags (the genre check), and top recordings (the first fallback for an
+// artist's best songs when Plex has no popularity data, see
+// songPopularity.js). Nothing here writes to the database, touches Plex, or
+// touches Lidarr.
 
 // MusicBrainz asks every client to send a real User-Agent identifying the
 // app + a contact -- unauthenticated requests without one get rate-limited
@@ -64,7 +66,7 @@ function sleep(ms) {
 
 // Resolve an artist name to a MusicBrainz ID. Returns null (not a throw) on
 // no match / request failure -- same "fail soft, let the caller decide"
-// pattern lastfm.js uses, so one bad seed artist doesn't blow up the tab.
+// pattern the other services use, so one bad seed artist doesn't blow up a build.
 async function resolveMusicBrainzId(artistName) {
   try {
     const url = `https://musicbrainz.org/ws/2/artist/?query=${encodeURIComponent(artistName)}&fmt=json&limit=1`;
@@ -105,7 +107,10 @@ async function getSimilarArtistsByMbid(mbid) {
       const data = await res.json();
       if (Array.isArray(data) && data.length) {
         workingAlgorithm = algorithm;
-        return data.map(a => ({
+        // ListenBrainz occasionally returns an entry with no name (seen
+        // for the "Disney" seed) -- skip those rather than letting a null
+        // name crash the build further down.
+        return data.filter(a => a.name).map(a => ({
           name: a.name,
           mbid: a.artist_mbid || a.reference_mbid || null,
           score: a.score,

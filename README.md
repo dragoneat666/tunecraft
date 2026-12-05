@@ -1,14 +1,14 @@
 # 🎵 Tunecraft
 
-Pandora-style radio playlist generator for Plex, powered by Last.fm popularity data and optional AudioMuse sonic analysis.
+Pandora-style radio playlist generator for Plex, powered by Plex's own similar-artist, popularity and sonic data, with ListenBrainz and Deezer filling the gaps. No paid API keys needed.
 
 ## How It Works
 
 1. Create a playlist in Plex (or PlexAmp) named `Radio: Artist Name`
 2. Tunecraft detects it automatically (checks every 15 minutes)
-3. Fetches the artist's top songs from Last.fm
-4. Finds similar artists and their top songs
-5. Filters to only songs you actually have in your library
+3. Picks the artist's best songs you own, ranked by Plex's popularity numbers
+4. Finds similar artists (Plex's similar-artist list blended with ListenBrainz, nudged by Plex's sonic analysis) and their best songs
+5. Only ever uses songs you actually have in your library
 6. Creates a shuffled playlist in Plex
 7. Refreshes every Monday morning with newly downloaded music
 
@@ -16,13 +16,13 @@ Pandora-style radio playlist generator for Plex, powered by Last.fm popularity d
 
 - **Auto-detection** — Create `Radio: Artist Name` in Plex and Tunecraft does the rest
 - **Artist radio** — Seeds from one or more artists with adjustable weights per artist
-- **Genre radio** — `Radio: Metal` pulls top artists from Last.fm for that genre
 - **Weight system** — Control how many songs each artist contributes (0=exclude, 5=default, 10=50% more)
-- **Pool sampling** — Fetches top 30 songs per artist, randomly samples from that pool so playlists vary on each refresh
+- **Pool sampling** — Takes each artist's top 30 songs, randomly samples from that pool so playlists vary on each refresh
 - **Similar artist recommendations** — Discover new artists to add to Lidarr
 - **Discord bot** — `/tunecraft scan` and `/tunecraft rebuild` commands
 - **Weekly refresh** — Auto-refreshes every Monday at 6am
-- **AudioMuse integration** — Optional sonic similarity re-ranking (requires separate AudioMuse stack)
+- **Sounds-alike tie-breaker** — Uses Plex's sonic analysis (Plex Pass) to favour similar artists that really sound like your seeds
+- **Fallbacks** — ListenBrainz and Deezer step in when Plex has no data for an artist
 
 ## Quick Start
 
@@ -41,12 +41,10 @@ services:
     environment:
       - PLEX_URL=http://your-plex-server:32400
       - PLEX_TOKEN=your_plex_token
-      - LASTFM_API_KEY=your_lastfm_api_key
       # Optional:
       - LIDARR_URL=http://your-lidarr:8686
       - LIDARR_API_KEY=your_lidarr_api_key
-      - AUDIOMUSE_URL=http://your-audiomuse:8000
-      - AUDIOMUSE_TOKEN=your_audiomuse_token
+      - LISTENBRAINZ_TOKEN=your_listenbrainz_token
       - DISCORD_BOT_TOKEN=your_discord_bot_token
       - DISCORD_GUILD_ID=your_discord_guild_id
 
@@ -61,11 +59,10 @@ volumes:
 3. Click "Get Info" → "View XML"
 4. Copy the `X-Plex-Token` value from the URL
 
-### Getting a Last.fm API Key
+### Getting a ListenBrainz Token (optional, free)
 
-1. Go to https://www.last.fm/api/account/create
-2. Fill in the form (free)
-3. Copy the API key
+1. Make a free account at https://listenbrainz.org
+2. Copy your user token from https://listenbrainz.org/settings/
 
 ## Playlist Naming
 
@@ -73,7 +70,6 @@ volumes:
 |---|---|
 | `Radio: Metallica` | Radio based on Metallica |
 | `Radio: Metallica and Slayer` | Combined radio, equal weight |
-| `Radio: Metal` | Genre radio (Last.fm Metal top artists) |
 
 Names with 3+ artists show only the first two: `Radio: Metallica and Slayer` even if 5 artists are seeded.
 

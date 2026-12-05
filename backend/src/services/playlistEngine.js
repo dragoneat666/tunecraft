@@ -1,8 +1,6 @@
 const { db, getSetting } = require('../db');
 const plex = require('./plex');
-const lastfm = require('./lastfm');
-const audiomuse = require('./audiomuse');
-const lidarr = require('./lidarr');
+const songPopularity = require('./songPopularity');
 const similarityRanking = require('./similarityRanking');
 
 // Calculate how many tracks each seed artist gets based on weight
@@ -27,7 +25,7 @@ function calculateAllocations(seeds, totalTracks) {
 
 // Generic proportional allocator, used to split the "similar artist" track
 // budget across whichever similar artists turned out to be in Plex,
-// weighted by their Last.fm similarity score rather than a fixed weight scale.
+// weighted by their combined similarity score rather than a fixed weight scale.
 function allocateProportionally(items, totalTracks, getWeight) {
   if (!items.length || totalTracks <= 0) return [];
   const weights = items.map(item => Math.max(getWeight(item), 0.0001));
@@ -46,68 +44,6 @@ function shuffle(arr) {
     [a[i], a[j]] = [a[j], a[i]];
   }
   return a;
-}
-
-// Normalize a track title for matching: trim, lowercase, collapse
-// whitespace, and drop common parenthetical/bracketed tags that don't
-// change what the song actually is ("(Remastered 2019)", "[Live]",
-// "(feat. Someone)", "(Radio Edit)", etc.) — so Last.fm's "Come Original"
-// still lines up with a Plex track titled "Come Original (Album Version)".
-function normalizeTrackTitle(title) {
-  return (title || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[\(\[][^)\]]*\)?[\)\]]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-// Find tracks in Plex for a given artist + track list from Last.fm.
-// If plexTracksOverride is provided, it's reused instead of re-querying
-// Plex (callers that already fetched the artist's Plex tracks to check
-// whether the artist exists should pass them in here).
-async function findTracksInPlex(artistName, lastfmTracks, plexTracksOverride = null) {
-  const plexTracks = plexTracksOverride || await plex.searchTracksByArtist(artistName);
-  if (!plexTracks.length) return [];
-
-  const toTrackShape = (plexTrack, lastfmPlaycount = 0) => ({
-    ratingKey: plexTrack.ratingKey,
-    title: plexTrack.title,
-    artist: artistName,
-    album: plexTrack.parentTitle,
-    duration: plexTrack.duration,
-    lastfmPlaycount,
-    audiomuseScore: 0,
-  });
-
-  // Build a map of Plex tracks by normalized title for matching against
-  // Last.fm's reported track names.
-  const plexMap = new Map(
-    plexTracks.map(t => [normalizeTrackTitle(t.title), t])
-  );
-  const matched = [];
-  const usedRatingKeys = new Set();
-  for (const lfmTrack of lastfmTracks) {
-    const plexTrack = plexMap.get(normalizeTrackTitle(lfmTrack.name));
-    if (plexTrack && !usedRatingKeys.has(plexTrack.ratingKey)) {
-      matched.push(toTrackShape(plexTrack, lfmTrack.playcount));
-      usedRatingKeys.add(plexTrack.ratingKey);
-    }
-  }
-
-  // If none of Last.fm's specific "top tracks" for this artist line up
-  // with any track title actually in Plex (different titling/editions, or
-  // you just own different songs by them than what's globally popular on
-  // Last.fm), don't come back empty-handed when the artist genuinely has
-  // music in the library. Without this, an artist that legitimately
-  // exists in Plex — confirmed by the artist-level lookup that got us
-  // here — could still contribute zero tracks and vanish from both the
-  // playlist AND the recommendations list with no visible trace.
-  if (!matched.length) {
-    return plexTracks.map(t => toTrackShape(t));
-  }
-
-  return matched;
 }
 
 // Look up a Plex playlist by exact title before falling back to creating
@@ -178,7 +114,8 @@ async function findOrCreatePlaylistByName(name, ratingKeys) {
 // real "artist dragged into Plex by hand" case (a genuinely new file, never
 // part of any Tunecraft build, so it has no ratingKey to match against).
 // That comparison is forgiving, not a raw case-only string match: the
-// artist name Tunecraft wrote to playlist_tracks came from Last.fm, while
+// artist name Tunecraft wrote to playlist_tracks came from a similar-artist
+// source (Plex's similar-artist tags, ListenBrainz or Deezer), while
 // Plex's own "grandparentTitle" for the same track comes from its own
 // metadata — and those two sources don't always agree on formatting (a
 // leading "The ", or a stylized punctuation character like the
@@ -317,16 +254,17 @@ async function buildPlaylist(playlistId) {
   const seedAllocations = calculateAllocations(seeds, seedTrackTarget);
   for (const seed of seedAllocations) {
     console.log(`[Engine] Processing seed "${seed.artist_name}" (weight ${seed.weight}, allocation ${seed.allocation})`);
-    const poolTracks = await lastfm.getArtistTopTracks(
-      seed.artist_name,
-      playlist.track_pool_size
-    );
-    const plexMatched = await findTracksInPlex(seed.artist_name, poolTracks);
-    if (!plexMatched.length) {
-      console.warn(`[Engine] No Plex matches found for seed "${seed.artist_name}"`);
+    const plexTracks = await plex.searchTracksByArtist(seed.artist_name);
+    if (!plexTracks.length) {
+      console.warn(`[Engine] No Plex tracks found for seed "${seed.artist_name}"`);
       continue;
     }
-    const sampled = shuffle(plexMatched).slice(0, seed.allocation);
+    // The artist's best songs you own (Plex popularity first, then
+    // ListenBrainz/Deezer), randomly sampled so each refresh varies.
+    const { tracks: pool } = await songPopularity.getTopTracks(
+      seed.artist_name, plexTracks, playlist.track_pool_size
+    );
+    const sampled = shuffle(pool).slice(0, seed.allocation);
     allTracks.push(...sampled);
   }
 
@@ -335,10 +273,9 @@ async function buildPlaylist(playlistId) {
   // before it gets auto-added to the playlist just because it's already in
   // Plex. Anything found in Plex but below this bar is NOT auto-added —
   // it's surfaced instead (with its percentage) so it can be added by hand,
-  // same as an out-of-Plex recommendation. This used to be checked against
-  // Last.fm's own 0–1 "match" score; it's now checked against the combined
-  // Last.fm + ListenBrainz + genre score instead (see similarityRanking.js),
-  // kept at the same 60% value the Last.fm-only version had been running at.
+  // same as an out-of-Plex recommendation. Checked against the combined
+  // Plex + ListenBrainz + "sounds like" + genre score (see
+  // similarityRanking.js).
   const AUTO_ADD_SIMILARITY_THRESHOLD = 0.6;
 
   // Below this bar, an artist isn't similar enough to be worth surfacing at
@@ -359,10 +296,11 @@ async function buildPlaylist(playlistId) {
       .map(row => row.artist_name.toLowerCase())
   );
 
-  // Combined Last.fm + ListenBrainz + MusicBrainz-genre score for every
-  // candidate similar to any seed (see similarityRanking.js — this is the
-  // same pipeline the "Combined" comparison tab used, now driving real
-  // auto-add/recommendation decisions instead of just being eyeballed).
+  // Combined score for every candidate similar to any seed: Plex's own
+  // similar-artist list (Deezer's when Plex has none) blended with
+  // ListenBrainz, plus multi-seed agreement, a small "sounds like" nudge
+  // from Plex's sonic analysis, and a MusicBrainz genre check (see
+  // similarityRanking.js).
   const combined = await similarityRanking.computeCombinedSimilarity(seeds);
   if (combined.warnings.length) {
     console.log(`[Engine] Combined similarity warning(s) for "${playlist.name}": ${combined.warnings.join(' | ')}`);
@@ -415,8 +353,10 @@ async function buildPlaylist(playlistId) {
     const plexTracks = await plex.searchTracksByArtist(similar.name);
     const inPlex = plexTracks.length > 0;
     const breakdown = {
-      lastfmPct: similar.lastfmPct,
+      plexPct: similar.plexPct,
+      deezerPct: similar.deezerPct,
       lbPct: similar.lbPct,
+      sonicBonus: similar.sonicBonus,
       bonus: similar.bonus,
       corroboratingSeeds: similar.corroboratingSeeds,
       genreChecked: similar.genreChecked,
@@ -447,10 +387,11 @@ async function buildPlaylist(playlistId) {
   for (const similar of similarAllocations) {
     if (similarTracksAdded >= similarTrackTarget) break;
     console.log(`[Engine] Similar artist "${similar.name}" found in Plex, adding up to ${similar.allocation} track(s)`);
-    const topTracks = await lastfm.getArtistTopTracks(similar.name, playlist.track_pool_size);
     // Reuse the Plex tracks fetched during the existence check above
     // instead of hitting Plex a second time for the same artist.
-    const matched = await findTracksInPlex(similar.name, topTracks, similar.plexTracks);
+    const { tracks: matched } = await songPopularity.getTopTracks(
+      similar.name, similar.plexTracks, playlist.track_pool_size
+    );
     if (!matched.length) continue;
     const remaining = similarTrackTarget - similarTracksAdded;
     const toAdd = shuffle(matched).slice(0, Math.min(similar.allocation, remaining));
@@ -465,15 +406,8 @@ async function buildPlaylist(playlistId) {
     throw new Error(`No tracks found in Plex for playlist "${playlist.name}"`);
   }
 
-  // Optional: AudioMuse re-ranking
-  let finalTracks = allTracks;
-  if (audiomuse.isEnabled() && seeds.length > 0) {
-    console.log('[Engine] Re-ranking with AudioMuse...');
-    finalTracks = await audiomuse.reRankTracks(seeds[0].artist_name, allTracks);
-  }
-
   // Shuffle final tracks so it feels like radio
-  finalTracks = shuffle(finalTracks);
+  const finalTracks = shuffle(allTracks);
 
   // Get rating keys for Plex API
   const ratingKeys = finalTracks.map(t => t.ratingKey);
@@ -533,13 +467,13 @@ async function buildPlaylist(playlistId) {
   db.prepare('DELETE FROM playlist_tracks WHERE playlist_id = ?').run(playlistId);
   const insertTrack = db.prepare(`
     INSERT INTO playlist_tracks
-      (playlist_id, plex_rating_key, track_title, artist_name, album_name, duration_ms, lastfm_playcount, audiomuse_score)
+      (playlist_id, plex_rating_key, track_title, artist_name, album_name, duration_ms, popularity, popularity_source)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `);
   for (const t of finalTracks) {
     insertTrack.run(
       playlistId, t.ratingKey, t.title, t.artist,
-      t.album, t.duration, t.lastfmPlaycount, t.audiomuseScore || 0
+      t.album, t.duration, t.popularity || 0, t.popularitySource || null
     );
   }
 
@@ -580,17 +514,23 @@ async function buildPlaylist(playlistId) {
   // UPDATE SET below, so refreshing a row's score/breakdown here can never
   // resurrect something the user already dismissed or added -- it stays
   // hidden from the UI either way (GET /:id only returns status='pending').
+  // lastfm_pct is a leftover column from when Last.fm was a source; it's
+  // cleared on update so an old Last.fm number never shows up again.
   const upsertRec = db.prepare(`
     INSERT INTO recommendations (
       playlist_id, artist_name, artist_mbid, similarity_score, source,
-      lastfm_pct, lb_pct, corroboration_bonus, corroborating_seeds,
+      plex_pct, deezer_pct, lb_pct, sonic_bonus, corroboration_bonus, corroborating_seeds,
       genre_checked, genre_matched, genre_skip_reason, via_seeds
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(playlist_id, artist_name) DO UPDATE SET
       similarity_score = excluded.similarity_score,
-      lastfm_pct = excluded.lastfm_pct,
+      source = excluded.source,
+      lastfm_pct = NULL,
+      plex_pct = excluded.plex_pct,
+      deezer_pct = excluded.deezer_pct,
       lb_pct = excluded.lb_pct,
+      sonic_bonus = excluded.sonic_bonus,
       corroboration_bonus = excluded.corroboration_bonus,
       corroborating_seeds = excluded.corroborating_seeds,
       genre_checked = excluded.genre_checked,
@@ -603,7 +543,8 @@ async function buildPlaylist(playlistId) {
     if (!seedNames.has(artist.name.toLowerCase())) {
       upsertRec.run(
         playlistId, artist.name, artist.mbid, artist.score, artist.source,
-        artist.breakdown.lastfmPct, artist.breakdown.lbPct, artist.breakdown.bonus,
+        artist.breakdown.plexPct, artist.breakdown.deezerPct, artist.breakdown.lbPct,
+        artist.breakdown.sonicBonus || 0, artist.breakdown.bonus,
         artist.breakdown.corroboratingSeeds,
         artist.breakdown.genreChecked ? 1 : 0,
         artist.breakdown.genreMatched == null ? null : (artist.breakdown.genreMatched ? 1 : 0),
@@ -611,6 +552,27 @@ async function buildPlaylist(playlistId) {
         artist.breakdown.viaSeeds.join(', ')
       );
     }
+  }
+
+  // Drop pending recommendations this build no longer suggests (including
+  // everything left over from the Last.fm days), so the list always
+  // reflects what the current sources actually say. Dismissed and
+  // added-to-Lidarr rows are kept. Skipped if this build found no
+  // candidates at all -- that more likely means every source failed than
+  // that nothing is similar anymore.
+  if (combined.candidates.length) {
+    const pending = db.prepare(
+      "SELECT id, artist_name FROM recommendations WHERE playlist_id = ? AND status = 'pending'"
+    ).all(playlistId);
+    const deleteRec = db.prepare('DELETE FROM recommendations WHERE id = ?');
+    let dropped = 0;
+    for (const row of pending) {
+      if (!similarArtistsFound.has(row.artist_name.toLowerCase())) {
+        deleteRec.run(row.id);
+        dropped++;
+      }
+    }
+    if (dropped) console.log(`[Engine] Removed ${dropped} recommendation(s) for "${playlist.name}" that this build no longer suggests`);
   }
 
   // Rewrite playlist_artist_stats from scratch with exactly who's
@@ -625,18 +587,19 @@ async function buildPlaylist(playlistId) {
   const insertStat = db.prepare(`
     INSERT INTO playlist_artist_stats (
       playlist_id, artist_name, is_seed, similarity_score,
-      lastfm_pct, lb_pct, corroboration_bonus, corroborating_seeds,
+      plex_pct, deezer_pct, lb_pct, sonic_bonus, corroboration_bonus, corroborating_seeds,
       genre_checked, genre_matched, genre_skip_reason, via_seeds
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   for (const seed of seeds) {
-    insertStat.run(playlistId, seed.artist_name, 1, null, null, null, 0, 0, 0, null, null, null);
+    insertStat.run(playlistId, seed.artist_name, 1, null, null, null, null, 0, 0, 0, 0, null, null, null);
   }
   for (const similar of inPlexSimilar) {
     insertStat.run(
       playlistId, similar.name, 0, similar.score,
-      similar.breakdown.lastfmPct, similar.breakdown.lbPct, similar.breakdown.bonus,
+      similar.breakdown.plexPct, similar.breakdown.deezerPct, similar.breakdown.lbPct,
+      similar.breakdown.sonicBonus || 0, similar.breakdown.bonus,
       similar.breakdown.corroboratingSeeds,
       similar.breakdown.genreChecked ? 1 : 0,
       similar.breakdown.genreMatched == null ? null : (similar.breakdown.genreMatched ? 1 : 0),

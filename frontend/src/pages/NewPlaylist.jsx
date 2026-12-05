@@ -161,7 +161,7 @@ export default function NewPlaylist() {
                 onChange={e => setGenre(e.target.value)}
               />
               <div style={{ fontSize: 12, color: '#666', marginTop: 4 }}>
-                Uses Last.fm's genre tags to find top artists in this genre
+                Not built yet — genre playlists are planned. Use artist seeds for now.
               </div>
             </div>
           )}
@@ -184,7 +184,7 @@ export default function NewPlaylist() {
               value={poolSize} onChange={e => setPoolSize(e.target.value)}
               className="weight-slider" style={{ width: '100%' }} />
             <div style={{ fontSize: 12, color: '#666', marginTop: 4 }}>
-              Last.fm top {poolSize} songs are fetched per artist; tracks are randomly sampled from this pool each refresh
+              Each artist's top {poolSize} songs (by Plex's popularity numbers) form the pool; tracks are randomly sampled from this pool each refresh
             </div>
           </div>
         </div>
@@ -192,7 +192,7 @@ export default function NewPlaylist() {
         <button
           type="submit"
           className="btn btn-primary"
-          disabled={creating || (seedType === 'artist' && !seeds.length) || (seedType === 'genre' && !genre.trim())}
+          disabled={creating || (seedType === 'artist' && !seeds.length) || seedType === 'genre'}
           style={{ width: '100%', justifyContent: 'center', padding: 14 }}
         >
           {creating ? '⏳ Building playlist...' : '🎵 Create Playlist'}

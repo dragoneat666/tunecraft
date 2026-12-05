@@ -1,5 +1,5 @@
 // Shared retry-with-backoff wrapper around node-fetch, for the external APIs
-// (MusicBrainz, ListenBrainz, Last.fm) that occasionally return a transient
+// (MusicBrainz, ListenBrainz, Deezer) that occasionally return a transient
 // failure -- e.g. MusicBrainz returning a 503 while it recovers from a load
 // spike. Centralized here rather than duplicated per service file because
 // the retry behavior itself has nothing to do with any one API's data shape

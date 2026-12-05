@@ -1,7 +1,7 @@
 {
   "name": "tunecraft",
-  "version": "0.1.111",
-  "description": "Pandora-style radio playlist generator for Plex, powered by Last.fm and AudioMuse",
+  "version": "0.2.0",
+  "description": "Pandora-style radio playlist generator for Plex, powered by Plex's own data plus ListenBrainz and Deezer",
   "private": true,
   "workspaces": [
     "backend",

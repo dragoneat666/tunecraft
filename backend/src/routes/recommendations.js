@@ -9,7 +9,7 @@ const plex = require('../services/plex');
 // Lidarr API call per row. Uses the same forgiving name comparison plex.js
 // uses for its own lookups (normalize formatting, then fall back to an
 // alphanumerics-only comparison) instead of a raw toLowerCase() equality
-// check — Lidarr's stored name and Last.fm's don't always format an artist
+// check — Lidarr's stored name and the recommendation's don't always format an artist
 // name identically, and a mismatch there meant an artist genuinely already
 // in Lidarr (like a "Sugarcult" not yet downloaded but definitely added)
 // could still show an active "+ Lidarr" button.
@@ -66,7 +66,7 @@ router.get('/:id/lidarr-candidates', async (req, res) => {
 
 // POST /api/recommendations/:id/add-to-lidarr
 // Body may include { mbid } to add a specific MusicBrainz match the user
-// picked from /lidarr-candidates, overriding whatever mbid Last.fm gave us
+// picked from /lidarr-candidates, overriding whatever mbid ListenBrainz gave us
 // (or the auto-picked first search result if there was none).
 router.post('/:id/add-to-lidarr', async (req, res) => {
   const rec = db.prepare('SELECT * FROM recommendations WHERE id = ?').get(req.params.id);

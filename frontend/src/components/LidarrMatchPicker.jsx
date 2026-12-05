@@ -7,7 +7,7 @@ import { api } from '../hooks/useApi';
 // and name searches are ambiguous — a common or short artist name (e.g.
 // "Dorothy") can match several unrelated MusicBrainz entries, some with no
 // releases at all. The one-click "+ Lidarr" button picks whichever match
-// Last.fm's stored mbid points to, or failing that just the first search
+// the stored mbid (from ListenBrainz) points to, or failing that the first search
 // result, which is sometimes wrong. This picker shows every candidate so
 // the user can check each one (via the MusicBrainz link, which shows its
 // actual discography) before committing, instead of finding out after the

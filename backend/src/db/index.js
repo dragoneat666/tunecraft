@@ -54,22 +54,26 @@ function initDb() {
     );
 
     -- Similar artist recommendations (shown in UI for Lidarr additions).
-    -- The lastfm_pct/lb_pct/corroboration_bonus/corroborating_seeds/
-    -- genre_checked/genre_matched/via_seeds columns hold the combined-score
-    -- breakdown (see services/similarityRanking.js) so the UI can show a
-    -- friendly "why is this the score it is" line -- added via the manual
-    -- ALTER TABLE migration below for databases that predate them, left NULL
-    -- on existing rows (same pattern as playlists.seed_percentage).
+    -- The plex_pct/deezer_pct/lb_pct/sonic_bonus/corroboration_bonus/
+    -- corroborating_seeds/genre_checked/genre_matched/via_seeds columns hold
+    -- the combined-score breakdown (see services/similarityRanking.js) so the
+    -- UI can show a friendly "why is this the score it is" line -- added via
+    -- the manual ALTER TABLE migrations below for databases that predate
+    -- them. lastfm_pct is left over from when Last.fm was a source and is no
+    -- longer written.
     CREATE TABLE IF NOT EXISTS recommendations (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
       artist_name TEXT NOT NULL,
       artist_mbid TEXT,
       similarity_score REAL,
-      source TEXT NOT NULL DEFAULT 'lastfm', -- 'combined' | 'plex' | 'audiomuse' (older rows may say 'lastfm')
+      source TEXT NOT NULL DEFAULT 'combined', -- 'combined' (not in Plex) | 'plex' (in Plex, below auto-add); older rows may say 'lastfm'
       status TEXT NOT NULL DEFAULT 'pending', -- 'pending' | 'added_to_lidarr' | 'dismissed'
       lastfm_pct REAL,
+      plex_pct REAL,
+      deezer_pct REAL,
       lb_pct REAL,
+      sonic_bonus REAL DEFAULT 0,
       corroboration_bonus REAL DEFAULT 0,
       corroborating_seeds INTEGER DEFAULT 0,
       genre_checked INTEGER DEFAULT 0,
@@ -90,8 +94,10 @@ function initDb() {
       artist_name TEXT NOT NULL,
       album_name TEXT,
       duration_ms INTEGER,
-      lastfm_playcount INTEGER,
-      audiomuse_score REAL,
+      lastfm_playcount INTEGER, -- left over, no longer written
+      audiomuse_score REAL, -- left over, no longer written
+      popularity INTEGER, -- the number the song was ranked by (see popularity_source)
+      popularity_source TEXT, -- 'plex' (play count) | 'listenbrainz' (listens) | 'deezer' (rank) | NULL
       added_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -110,7 +116,10 @@ function initDb() {
       is_seed INTEGER NOT NULL DEFAULT 0,
       similarity_score REAL,
       lastfm_pct REAL,
+      plex_pct REAL,
+      deezer_pct REAL,
       lb_pct REAL,
+      sonic_bonus REAL DEFAULT 0,
       corroboration_bonus REAL DEFAULT 0,
       corroborating_seeds INTEGER DEFAULT 0,
       genre_checked INTEGER DEFAULT 0,
@@ -141,7 +150,6 @@ function initDb() {
       ('default_refresh_schedule', 'weekly'),
       ('default_weight', '5'),
       ('default_seed_percentage', '20'),
-      ('audiomuse_enabled', 'false'),
       ('discord_enabled', 'false'),
       ('plex_scan_interval_minutes', '15');
   `);
@@ -199,6 +207,27 @@ function initDb() {
     db.exec('ALTER TABLE playlist_artist_stats ADD COLUMN genre_skip_reason TEXT');
     console.log('[DB] Migrated: added playlist_artist_stats.genre_skip_reason column');
   }
+
+  // Migration (0.2.0): Last.fm and AudioMuse were removed. Plex's own data
+  // is now the main source, with ListenBrainz blended in, Deezer as a
+  // fallback, and Plex's sonic analysis as a small "sounds like" nudge --
+  // so the score breakdown gets columns for those, and tracks get a
+  // generic popularity number + where it came from.
+  const addColumnIfMissing = (table, name, ddl) => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+    if (!cols.some(c => c.name === name)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+      console.log(`[DB] Migrated: added ${table}.${name} column`);
+    }
+  };
+  for (const table of ['recommendations', 'playlist_artist_stats']) {
+    addColumnIfMissing(table, 'plex_pct', 'plex_pct REAL');
+    addColumnIfMissing(table, 'deezer_pct', 'deezer_pct REAL');
+    addColumnIfMissing(table, 'sonic_bonus', 'sonic_bonus REAL DEFAULT 0');
+  }
+  addColumnIfMissing('playlist_tracks', 'popularity', 'popularity INTEGER');
+  addColumnIfMissing('playlist_tracks', 'popularity_source', 'popularity_source TEXT');
+  db.prepare("DELETE FROM settings WHERE key = 'audiomuse_enabled'").run();
 
   console.log('[DB] Database initialized');
 }

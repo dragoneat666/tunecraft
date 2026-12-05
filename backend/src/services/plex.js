@@ -83,9 +83,9 @@ async function getMusicLibraries() {
 
 // Normalize an artist name for matching: trim, lowercase, collapse
 // whitespace, and drop a leading "the " so e.g. "The Killers" and
-// "Killers" line up. Used to compare Last.fm's artist names against
-// whatever Plex has stored, without depending on exact casing/formatting
-// matching between the two sources.
+// "Killers" line up. Used to compare artist names from other sources
+// (ListenBrainz, Deezer, Plex's own similar-artist tags) against whatever
+// Plex has stored, without depending on exact casing/formatting matching.
 function normalizeArtistName(name) {
   return (name || '')
     .trim()
@@ -96,7 +96,7 @@ function normalizeArtistName(name) {
 
 // Strip everything down to just letters and numbers. Used as a last-resort
 // match: Plex's metadata agents pull artist names from MusicBrainz, which
-// sometimes uses different punctuation than Last.fm does for the same
+// sometimes uses different punctuation than other sources do for the same
 // artist (a non-breaking hyphen instead of a plain "-" in "Blink-182", a
 // curly apostrophe instead of a straight one, etc.) — differences that are
 // invisible when you're just looking at the name but that break an exact
@@ -172,15 +172,16 @@ async function getArtistIndex() {
   return index;
 }
 
-// Search for tracks by artist name in Plex library
-async function searchTracksByArtist(artistName) {
+// Find an artist in the Plex library by name. Returns
+// { ratingKey, sectionKey, title } or null if there's no unambiguous match.
+async function findArtist(artistName) {
   const index = await getArtistIndex();
   let match = index.get(normalizeArtistName(artistName));
 
   // Fall back to a "contains" pass over every indexed artist name, in
   // case of stylization differences an exact normalized match won't catch
-  // (e.g. Last.fm's "Fall Out Boy" vs. a Plex entry tagged
-  // "Fall Out Boy (FOB)"). Only used when the exact match misses, and
+  // (e.g. "Fall Out Boy" vs. a Plex entry tagged "Fall Out Boy (FOB)", or
+  // "Disney" vs. "[Disney]"). Only used when the exact match misses, and
   // only takes the result if it's unambiguous, so it can't silently
   // grab the wrong artist out of a large library.
   if (!match) {
@@ -192,17 +193,25 @@ async function searchTracksByArtist(artistName) {
   }
 
   // Last resort: compare with all punctuation stripped out, so an
-  // invisible punctuation difference between Last.fm's name and however
-  // Plex's metadata agent stored it (a non-breaking hyphen vs. a plain
-  // "-" in "Blink-182", a curly vs. straight apostrophe, etc.) doesn't
-  // cause a real match to be missed. Same unambiguous-only rule as above.
+  // invisible punctuation difference between the name we were given (from
+  // ListenBrainz, Deezer, or Plex's own similar-artist list) and however
+  // Plex stored the artist (a non-breaking hyphen vs. a plain "-" in
+  // "Blink-182", a curly vs. straight apostrophe, etc.) doesn't cause a
+  // real match to be missed. Same unambiguous-only rule as above.
   if (!match) {
     const needleAlnum = alnumOnly(artistName);
     const alnumMatches = needleAlnum ? [...index.values()].filter(a => alnumOnly(a.title) === needleAlnum) : [];
     if (alnumMatches.length === 1) match = alnumMatches[0];
   }
 
+  return match || null;
+}
+
+// Search for tracks by artist name in Plex library
+async function searchTracksByArtist(artistName) {
+  const match = await findArtist(artistName);
   if (!match) {
+    const index = await getArtistIndex();
     console.warn(`[Plex] "${artistName}" not found among ${index.size} indexed artists (normalized: "${normalizeArtistName(artistName)}")`);
     return [];
   }
@@ -214,6 +223,53 @@ async function searchTracksByArtist(artistName) {
     return trackData?.MediaContainer?.Metadata || [];
   } catch (err) {
     console.warn(`[Plex] Failed to get tracks for artist ${match.title}:`, err.message);
+    return [];
+  }
+}
+
+// Plex's own similar-artist list for an artist in the library: the
+// "Similar" tags on the artist's metadata, which Plex's metadata agent
+// fills in (in practice it lines up almost exactly with Last.fm's similar
+// artists, in the same order). Up to ~30 names, best match first, and it
+// includes artists that aren't in the library -- which is what keeps
+// Lidarr recommendations working. There's no similarity number, only the
+// order, so callers turn rank into a score themselves.
+// Returns { artist, results: [{ name, rank }] }, or null if the artist
+// isn't in Plex at all. An artist with no similar data gives results: [].
+async function getSimilarArtists(artistName) {
+  const match = await findArtist(artistName);
+  if (!match) return null;
+  try {
+    const data = await plexGet(`/library/metadata/${match.ratingKey}`);
+    const meta = data?.MediaContainer?.Metadata?.[0] || {};
+    const results = (meta.Similar || [])
+      .map(s => s.tag)
+      .filter(Boolean)
+      .map((name, i) => ({ name, rank: i + 1 }));
+    return { artist: match.title, results };
+  } catch (err) {
+    console.warn(`[Plex] Failed to get similar artists for ${match.title}:`, err.message);
+    return { artist: match.title, results: [] };
+  }
+}
+
+// Artists in the library that SOUND like this artist, from Plex's sonic
+// analysis (Plex Pass feature, computed locally by Plex -- no external
+// calls). Sound-alike isn't the same as genre-alike, so this is only used
+// as a small tie-breaker on candidates other sources already found, never
+// to bring in a new artist on its own. Closest first.
+// Returns [{ name, distance, rank }], or [] if the artist isn't in Plex or
+// sonic analysis isn't available.
+async function getSonicallySimilarArtists(artistName) {
+  const match = await findArtist(artistName);
+  if (!match) return [];
+  try {
+    const data = await plexGet(`/library/metadata/${match.ratingKey}/nearest`);
+    return (data?.MediaContainer?.Metadata || [])
+      .filter(m => m.title)
+      .map((m, i) => ({ name: m.title, distance: m.distance ?? null, rank: i + 1 }));
+  } catch (err) {
+    console.warn(`[Plex] Sonic analysis lookup failed for ${match.title}:`, err.message);
     return [];
   }
 }
@@ -346,7 +402,10 @@ async function testConnection() {
 
 module.exports = {
   getMusicLibraries,
+  findArtist,
   searchTracksByArtist,
+  getSimilarArtists,
+  getSonicallySimilarArtists,
   searchTrack,
   getAllPlaylists,
   getRadioPlaylists,

@@ -76,7 +76,7 @@ async function getAllArtists() {
 // Same forgiving comparison plex.js uses for its own artist lookups,
 // rather than a raw toLowerCase() equality check — Lidarr's stored
 // artistName (pulled from MusicBrainz) and whatever name Tunecraft is
-// checking against (from Last.fm) don't always agree on formatting (a
+// checking against (from Plex, ListenBrainz or Deezer) don't always agree on formatting (a
 // leading "The ", a stylized punctuation character), and a mismatch there
 // meant an artist genuinely already in Lidarr could still show up with an
 // active "+ Lidarr" button in the UI.

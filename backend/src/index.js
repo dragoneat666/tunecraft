@@ -16,7 +16,7 @@ const { startBot } = require('./services/discord');
 const { version: APP_VERSION } = require('../package.json');
 
 // Validate required env vars
-const required = ['PLEX_URL', 'PLEX_TOKEN', 'LASTFM_API_KEY'];
+const required = ['PLEX_URL', 'PLEX_TOKEN'];
 const missing = required.filter(k => !process.env[k]);
 if (missing.length) {
   console.error(`[Startup] Missing required environment variables: ${missing.join(', ')}`);
@@ -72,7 +72,6 @@ async function start() {
   app.listen(PORT, () => {
     console.log(`[Tunecraft] Server running on port ${PORT} (version ${APP_VERSION})`);
     console.log(`[Tunecraft] Plex: ${process.env.PLEX_URL}`);
-    console.log(`[Tunecraft] AudioMuse: ${process.env.AUDIOMUSE_URL || 'not configured'}`);
     console.log(`[Tunecraft] Discord: ${process.env.DISCORD_BOT_TOKEN ? 'enabled' : 'disabled'}`);
   });
 }

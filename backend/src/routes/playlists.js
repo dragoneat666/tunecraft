@@ -2,11 +2,12 @@ const express = require('express');
 const router = express.Router();
 const { db, getSetting } = require('../db');
 const { buildPlaylist, scanForNewRadioPlaylists, generatePlaylistName } = require('../services/playlistEngine');
-const lastfm = require('../services/lastfm');
+const plex = require('../services/plex');
 const lidarr = require('../services/lidarr');
 const listenbrainz = require('../services/listenbrainz');
 const deezer = require('../services/deezer');
 const similarityRanking = require('../services/similarityRanking');
+const songPopularity = require('../services/songPopularity');
 
 // Fetch Lidarr's current artist list once and return a lowercase name set,
 // so callers can flag recommendations that are already in Lidarr without
@@ -209,7 +210,6 @@ router.delete('/:id', async (req, res) => {
 
   if (deleteFromPlex === 'true' && playlist.plex_playlist_key) {
     try {
-      const plex = require('../services/plex');
       await plex.deletePlaylist(playlist.plex_playlist_key);
     } catch (err) {
       console.warn('[Routes] Failed to delete from Plex:', err.message);
@@ -281,15 +281,13 @@ router.get('/:id/similar/listenbrainz', async (req, res) => {
   res.json({ results, warnings });
 });
 
-// GET /api/playlists/:id/similar/combined - on-demand combined Last.fm +
-// ListenBrainz + MusicBrainz-genre scoring for this playlist's current
-// seeds, for the "Combined" sub-tab under Recommendations. Comparison only,
-// same as the ListenBrainz tab above -- nothing here is written to
-// recommendations/seeds, and nothing touches Plex or Lidarr, and nothing
-// feeds buildPlaylist. This is meant to be eyeballed against the existing
-// Last.fm-only recommendations before it's ever trusted to actually drive a
-// real playlist. Can take a minute or two on a multi-seed playlist since it
-// makes many MusicBrainz calls, paced to respect their rate limit.
+// GET /api/playlists/:id/similar/combined - on-demand run of the same
+// combined scoring buildPlaylist uses (Plex + ListenBrainz + "sounds like"
+// + MusicBrainz genre, see similarityRanking.js) for this playlist's current
+// seeds. Read-only: nothing here is written to recommendations/seeds, and
+// nothing touches Plex playlists or Lidarr. Can take a minute or two on a
+// multi-seed playlist since it makes many MusicBrainz calls, paced to
+// respect their rate limit.
 router.get('/:id/similar/combined', async (req, res) => {
   const playlist = db.prepare('SELECT * FROM playlists WHERE id = ?').get(req.params.id);
   if (!playlist) return res.status(404).json({ error: 'Playlist not found' });
@@ -309,17 +307,14 @@ router.get('/:id/similar/combined', async (req, res) => {
   }
 });
 
-// --- Song Test tab (temporary, comparison-only) -------------------------
-// The three routes below back the "Song Test" tab's per-source sub-tabs.
-// They exist to eyeball what each source actually returns for this
-// playlist's SEED artists only (not the auto-included similar artists --
-// deliberately out of scope for this comparison, same "seeds only" call
-// made for the earlier similar-artist comparison tabs above) before ever
-// deciding whether to wire a second/third source into the real top-tracks
-// pool buildPlaylist() uses (currently Last.fm alone). Nothing here writes
-// to the database, touches Plex, or touches Lidarr, and nothing feeds
-// buildPlaylist. Each is only run when the frontend's Load/Refresh button
-// is clicked -- never automatically.
+// --- Song Test tab (comparison-only) -------------------------------------
+// The three routes below back the "Song Test" tab's per-source sub-tabs:
+// what each source says are the best songs for this playlist's SEED
+// artists only (not the auto-included similar artists). The Plex sub-tab
+// shows exactly the pool buildPlaylist() samples from; ListenBrainz and
+// Deezer are its fallbacks, shown raw for comparison. Nothing here writes
+// to the database, changes Plex, or touches Lidarr. Each is only run when
+// the frontend's Load/Refresh button is clicked -- never automatically.
 
 // Shared shape for all three: fetch the playlist's seeds once, bail out
 // with a friendly empty result if there are none yet.
@@ -335,10 +330,11 @@ function getSeedsOrNull(req, res) {
   return { playlist, seeds };
 }
 
-// GET /api/playlists/:id/songs/lastfm - top tracks per seed artist from
-// Last.fm (the source buildPlaylist() actually uses today), for comparison
-// against the other two sub-tabs below.
-router.get('/:id/songs/lastfm', async (req, res) => {
+// GET /api/playlists/:id/songs/plex - the song pool buildPlaylist() actually
+// samples from for each seed artist: the songs you own, ranked by Plex's own
+// popularity number (or by ListenBrainz/Deezer when Plex has too little
+// data -- each track says which).
+router.get('/:id/songs/plex', async (req, res) => {
   const found = getSeedsOrNull(req, res);
   if (!found) return;
   const { playlist, seeds } = found;
@@ -350,11 +346,21 @@ router.get('/:id/songs/lastfm', async (req, res) => {
   const artists = [];
   const warnings = [];
   for (const seed of seeds) {
-    const tracks = await lastfm.getArtistTopTracks(seed.artist_name, limit);
-    if (!tracks.length) warnings.push(`Last.fm had no top tracks for "${seed.artist_name}".`);
+    const plexTracks = await plex.searchTracksByArtist(seed.artist_name);
+    if (!plexTracks.length) {
+      warnings.push(`"${seed.artist_name}" isn't in your Plex library.`);
+      artists.push({ name: seed.artist_name, tracks: [] });
+      continue;
+    }
+    const { tracks, source } = await songPopularity.getTopTracks(seed.artist_name, plexTracks, limit);
+    if (source !== 'plex') {
+      warnings.push(source
+        ? `Plex had too little popularity data for "${seed.artist_name}" — ranked by ${source === 'listenbrainz' ? 'ListenBrainz' : 'Deezer'} instead.`
+        : `No popularity data anywhere for "${seed.artist_name}" — all songs are sampled at random.`);
+    }
     artists.push({
       name: seed.artist_name,
-      tracks: tracks.map(t => ({ name: t.name, playcount: t.playcount })),
+      tracks: tracks.map(t => ({ name: t.title, popularity: t.popularity, popularitySource: t.popularitySource })),
     });
   }
   res.json({ artists, warnings });
@@ -456,9 +462,10 @@ router.post('/:id/seeds', async (req, res) => {
     const { artist_name, weight = 5 } = req.body;
     if (!artist_name) return res.status(400).json({ error: 'artist_name required' });
 
-    // Normalize artist name via Last.fm
-    const info = await lastfm.getArtistInfo(artist_name);
-    const normalizedName = info?.name || artist_name;
+    // Use the artist's name exactly as Plex has it when they're in the
+    // library (fixes casing/punctuation typos); otherwise keep it as typed.
+    const plexArtist = await plex.findArtist(artist_name).catch(() => null);
+    const normalizedName = plexArtist?.title || artist_name;
 
     db.prepare(`
       INSERT OR IGNORE INTO playlist_seeds (playlist_id, artist_name, weight)

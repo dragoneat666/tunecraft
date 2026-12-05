@@ -48,15 +48,15 @@ export const api = {
   // GET /playlists/:id/similar/listenbrainz)
   getListenBrainzSimilar: (playlistId) => apiFetch(`/playlists/${playlistId}/similar/listenbrainz`),
 
-  // Combined Last.fm + ListenBrainz + genre comparison (on-demand,
-  // comparison-only — see GET /playlists/:id/similar/combined). Can take a
-  // minute or two on a multi-seed playlist.
+  // Combined Plex + ListenBrainz + "sounds like" + genre scoring, run on
+  // demand without saving anything (see GET /playlists/:id/similar/combined).
+  // Can take a minute or two on a multi-seed playlist.
   getCombinedSimilar: (playlistId) => apiFetch(`/playlists/${playlistId}/similar/combined`),
 
-  // Song Test tab (temporary, comparison-only) — top tracks per seed artist
-  // from each source, for eyeballing before deciding whether to expand
-  // song-popularity beyond Last.fm alone. See GET /playlists/:id/songs/*.
-  getSeedSongsLastfm: (playlistId) => apiFetch(`/playlists/${playlistId}/songs/lastfm`),
+  // Song Test tab (comparison-only) — best songs per seed artist from each
+  // source; the Plex one is the pool builds actually use. See
+  // GET /playlists/:id/songs/*.
+  getSeedSongsPlex: (playlistId) => apiFetch(`/playlists/${playlistId}/songs/plex`),
   getSeedSongsListenBrainz: (playlistId) => apiFetch(`/playlists/${playlistId}/songs/listenbrainz`),
   getSeedSongsDeezer: (playlistId) => apiFetch(`/playlists/${playlistId}/songs/deezer`),
 
