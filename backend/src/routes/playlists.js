@@ -9,6 +9,7 @@ const deezer = require('../services/deezer');
 const similarityRanking = require('../services/similarityRanking');
 const songPopularity = require('../services/songPopularity');
 const playlistSharing = require('../services/playlistSharing');
+const collectionPlaylist = require('../services/collectionPlaylist');
 
 // Fetch Lidarr's current artist list once and return a lowercase name set,
 // so callers can flag recommendations that are already in Lidarr without
@@ -85,6 +86,49 @@ router.get('/:id', async (req, res) => {
   res.json({ ...playlist, seeds, recommendations: recommendationsWithLidarrStatus, tracks, artistStats, bannedArtists });
 });
 
+function clampInt(value, min, max) {
+  const n = parseInt(value, 10);
+  if (Number.isNaN(n)) return null;
+  return Math.min(max, Math.max(min, n));
+}
+
+// Create a playlist built from Plex collections (see
+// services/collectionPlaylist.js). Body: { name, collections: [{ key, title,
+// libraryTitle, libraryType }], track_count?, songs_per_album?,
+// song_cutoff_pct?, ignore_popularity? }. The playlist is kept even if the
+// first build finds no songs, so its page can show what didn't match.
+async function createCollectionPlaylist(req, res) {
+  const { name, collections, track_count, songs_per_album, song_cutoff_pct, ignore_popularity, refresh_schedule } = req.body;
+  const cleanName = String(name || '').trim();
+  if (!cleanName) return res.status(400).json({ error: 'Give the playlist a name' });
+  if (!Array.isArray(collections) || !collections.length || collections.some(c => !c?.key)) {
+    return res.status(400).json({ error: 'Pick at least one collection' });
+  }
+  const sameName = db.prepare('SELECT name FROM playlists WHERE LOWER(name) = LOWER(?)').get(cleanName);
+  if (sameName) {
+    return res.status(409).json({ error: `Tunecraft already has a playlist named "${sameName.name}". Delete that one first, or pick another name.` });
+  }
+  const trackCount = clampInt(track_count, 10, 500) ?? parseInt(getSetting('default_track_count') || '100', 10);
+  const songsPerAlbum = clampInt(songs_per_album, 1, 100) ?? collectionPlaylist.DEFAULT_SONGS_PER_ALBUM;
+  const cutoff = clampInt(song_cutoff_pct, 0, 100) ?? collectionPlaylist.DEFAULT_CUTOFF_PCT;
+  const schedule = refresh_schedule || getSetting('default_refresh_schedule') || 'weekly';
+
+  const info = db.prepare(`
+    INSERT INTO playlists (name, seed_type, track_count, track_pool_size, refresh_schedule, songs_per_album, song_cutoff_pct, ignore_popularity)
+    VALUES (?, 'collection', ?, ?, ?, ?, ?, ?)
+  `).run(cleanName, trackCount, songsPerAlbum, schedule, songsPerAlbum, cutoff, ignore_popularity ? 1 : 0);
+  const playlistId = Number(info.lastInsertRowid);
+  collectionPlaylist.setCollections(playlistId, collections);
+
+  try {
+    const result = await buildPlaylist(playlistId);
+    res.status(201).json({ id: playlistId, name: cleanName, ...result });
+  } catch (err) {
+    console.warn(`[Routes] New collection playlist "${cleanName}" didn't build yet: ${err.message}`);
+    res.status(201).json({ id: playlistId, name: cleanName, buildError: err.message });
+  }
+}
+
 // POST /api/playlists - create a new playlist
 router.post('/', async (req, res) => {
   try {
@@ -104,6 +148,10 @@ router.post('/', async (req, res) => {
       refresh_schedule,
       seed_percentage, // optional per-playlist override; falls back to the system default below
     } = req.body;
+
+    if (seed_type === 'collection') {
+      return createCollectionPlaylist(req, res);
+    }
 
     if (!seeds?.length && !genre) {
       return res.status(400).json({ error: 'Must provide seeds or genre' });
@@ -175,11 +223,15 @@ router.put('/:id', (req, res) => {
   const playlist = db.prepare('SELECT * FROM playlists WHERE id = ?').get(req.params.id);
   if (!playlist) return res.status(404).json({ error: 'Playlist not found' });
 
-  const { track_count, track_pool_size, refresh_schedule, seed_percentage } = req.body;
+  const { track_count, track_pool_size, refresh_schedule, seed_percentage, songs_per_album, song_cutoff_pct, ignore_popularity } = req.body;
 
   if (seed_percentage != null && (seed_percentage < 0 || seed_percentage > 100)) {
     return res.status(400).json({ error: 'seed_percentage must be between 0 and 100' });
   }
+
+  const songsPerAlbum = songs_per_album == null ? null : clampInt(songs_per_album, 1, 100);
+  const cutoff = song_cutoff_pct == null ? null : clampInt(song_cutoff_pct, 0, 100);
+  const ignore = ignore_popularity == null ? null : (ignore_popularity ? 1 : 0);
 
   db.prepare(`
     UPDATE playlists SET
@@ -187,9 +239,13 @@ router.put('/:id', (req, res) => {
       track_pool_size = COALESCE(?, track_pool_size),
       refresh_schedule = COALESCE(?, refresh_schedule),
       seed_percentage = COALESCE(?, seed_percentage),
+      songs_per_album = COALESCE(?, songs_per_album),
+      song_cutoff_pct = COALESCE(?, song_cutoff_pct),
+      ignore_popularity = COALESCE(?, ignore_popularity),
       updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
-  `).run(track_count, track_pool_size, refresh_schedule, seed_percentage, req.params.id);
+  `).run(track_count, track_pool_size, refresh_schedule, seed_percentage, songsPerAlbum, cutoff, ignore, req.params.id);
+  collectionPlaylist.invalidate(req.params.id);
 
   res.json(db.prepare('SELECT * FROM playlists WHERE id = ?').get(req.params.id));
 });

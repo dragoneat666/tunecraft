@@ -77,11 +77,11 @@ export default function Dashboard() {
         <div className="grid">
           {playlists.map(p => (
             <Link key={p.id} to={`/playlists/${p.id}`} className="playlist-card">
-              <div className="playlist-badge">{p.seed_type === 'genre' ? '🎭 Genre' : '🎤 Artist'}</div>
+              <div className="playlist-badge">{p.seed_type === 'genre' ? '🎭 Genre' : p.seed_type === 'collection' ? '🎬 Collection' : '🎤 Artist'}</div>
               <div className="playlist-name">{p.name}</div>
               <div className="playlist-meta">
                 <span>🎵 {p.track_count} tracks</span>
-                <span>🌱 {p.seed_count} seeds</span>
+                {p.seed_type !== 'collection' && <span>🌱 {p.seed_count} seeds</span>}
                 {p.recommendation_count > 0 && (
                   <span style={{ color: '#e0a052' }}>💡 {p.recommendation_count} new</span>
                 )}

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { api } from '../hooks/useApi';
 import ArtistInput from '../components/ArtistInput';
+import CollectionPicker from '../components/CollectionPicker';
 
 export default function NewPlaylist() {
   const navigate = useNavigate();
@@ -18,6 +19,12 @@ export default function NewPlaylist() {
   const [poolSize, setPoolSize] = useState(30);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState(null);
+  // "From collections" playlists
+  const [collections, setCollections] = useState([]); // [{ key, title, libraryTitle, libraryType }]
+  const [customName, setCustomName] = useState(null); // null = follow the first collection
+  const [songsPerAlbum, setSongsPerAlbum] = useState(10);
+  const [cutoffPct, setCutoffPct] = useState(20);
+  const [ignorePopularity, setIgnorePopularity] = useState(false);
 
   useEffect(() => {
     api.getSettings()
@@ -43,8 +50,33 @@ export default function NewPlaylist() {
     setSeeds(prev => prev.map(s => s.artist_name === name ? { ...s, weight: parseInt(weight) } : s));
   }
 
+  const collectionName = customName ?? (collections[0] ? `Radio: ${collections[0].title}` : '');
+
+  async function handleCreateFromCollections() {
+    if (!collections.length) return setError('Pick at least one collection');
+    if (!collectionName.trim()) return setError('Give the playlist a name');
+    try {
+      setCreating(true);
+      setError(null);
+      const playlist = await api.createPlaylist({
+        seed_type: 'collection',
+        name: collectionName.trim(),
+        collections,
+        track_count: parseInt(trackCount),
+        songs_per_album: parseInt(songsPerAlbum),
+        song_cutoff_pct: parseInt(cutoffPct),
+        ignore_popularity: ignorePopularity,
+      });
+      navigate(`/playlists/${playlist.id}`);
+    } catch (err) {
+      setError(err.message);
+      setCreating(false);
+    }
+  }
+
   async function handleCreate(e) {
     e.preventDefault();
+    if (seedType === 'collection') return handleCreateFromCollections();
     if (seedType === 'artist' && !seeds.length) {
       return setError('Add at least one artist');
     }
@@ -68,7 +100,9 @@ export default function NewPlaylist() {
     }
   }
 
-  const previewName = seedType === 'genre'
+  const previewName = seedType === 'collection'
+    ? (collectionName || 'Radio: ...')
+    : seedType === 'genre'
     ? (genre ? `Radio: ${genre}` : 'Radio: ...')
     : seeds.length === 0 ? 'Radio: ...'
     : seeds.length === 1 ? `Radio: ${seeds[0].artist_name}`
@@ -104,7 +138,37 @@ export default function NewPlaylist() {
               className={`btn ${seedType === 'genre' ? 'btn-primary' : 'btn-secondary'}`}
               onClick={() => setSeedType('genre')}
             >🎭 Genre-based</button>
+            <button
+              type="button"
+              className={`btn ${seedType === 'collection' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setSeedType('collection')}
+            >🎬 From collections</button>
           </div>
+
+          {seedType === 'collection' && (
+            <>
+              <p style={{ fontSize: 13, color: '#888', marginBottom: 12 }}>
+                Movies and shows in the collections are matched to soundtrack albums you own.
+                Music collections (albums, artists or songs) are used as they are.
+                After it's made you can block items, link or unlink albums, and pick songs.
+              </p>
+              <div className="form-group">
+                <label className="form-label">Playlist name</label>
+                <input
+                  className="form-input"
+                  placeholder="Radio: Disney Songs"
+                  value={collectionName}
+                  onChange={e => setCustomName(e.target.value)}
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label">
+                  Collections{collections.length ? ` (${collections.length} picked)` : ''}
+                </label>
+                <CollectionPicker selected={collections} onChange={setCollections} />
+              </div>
+            </>
+          )}
 
           {seedType === 'artist' && (
             <>
@@ -173,6 +237,13 @@ export default function NewPlaylist() {
               <span>20</span><span>300</span>
             </div>
           </div>
+          {seedType === 'collection' ? (
+            <CollectionSongSettings
+              songsPerAlbum={songsPerAlbum} setSongsPerAlbum={setSongsPerAlbum}
+              cutoffPct={cutoffPct} setCutoffPct={setCutoffPct}
+              ignorePopularity={ignorePopularity} setIgnorePopularity={setIgnorePopularity}
+            />
+          ) : (
           <div className="form-group">
             <label className="form-label">Top songs pool per artist: {poolSize}</label>
             <input type="range" min="10" max="100" step="5"
@@ -182,17 +253,54 @@ export default function NewPlaylist() {
               Each artist's top {poolSize} songs (by Plex's popularity numbers) form the pool; tracks are randomly sampled from this pool each refresh
             </div>
           </div>
+          )}
         </div>
 
         <button
           type="submit"
           className="btn btn-primary"
-          disabled={creating || (seedType === 'artist' && !seeds.length) || seedType === 'genre'}
+          disabled={creating || (seedType === 'artist' && !seeds.length) || seedType === 'genre' || (seedType === 'collection' && !collections.length)}
           style={{ width: '100%', justifyContent: 'center', padding: 14 }}
         >
           {creating ? '⏳ Building playlist...' : '🎵 Create Playlist'}
         </button>
       </form>
     </div>
+  );
+}
+
+// Song-picking settings for a collection playlist; also used on its
+// Settings tab.
+export function CollectionSongSettings({ songsPerAlbum, setSongsPerAlbum, cutoffPct, setCutoffPct, ignorePopularity, setIgnorePopularity }) {
+  return (
+    <>
+      <div className="form-group">
+        <label style={{ display: 'flex', gap: 8, alignItems: 'center', cursor: 'pointer' }}>
+          <input type="checkbox" checked={ignorePopularity} onChange={e => setIgnorePopularity(e.target.checked)} />
+          <span className="form-label" style={{ margin: 0 }}>Use every song (ignore popularity)</span>
+        </label>
+        <div style={{ fontSize: 12, color: '#666', marginTop: 4 }}>
+          Good for musicals: the playlist cycles through every song on each album instead of just the hits.
+        </div>
+      </div>
+      <div style={{ opacity: ignorePopularity ? 0.4 : 1 }}>
+        <div className="form-group">
+          <label className="form-label">Most songs per album: {songsPerAlbum}</label>
+          <input type="range" min="1" max="30" step="1" disabled={ignorePopularity}
+            value={songsPerAlbum} onChange={e => setSongsPerAlbum(e.target.value)}
+            className="weight-slider" style={{ width: '100%' }} />
+        </div>
+        <div className="form-group">
+          <label className="form-label">Popularity cutoff: {cutoffPct}%</label>
+          <input type="range" min="0" max="100" step="5" disabled={ignorePopularity}
+            value={cutoffPct} onChange={e => setCutoffPct(e.target.value)}
+            className="weight-slider" style={{ width: '100%' }} />
+          <div style={{ fontSize: 12, color: '#666', marginTop: 4 }}>
+            A song is in if it's among the album's top {songsPerAlbum} and has at least {cutoffPct}% of the
+            plays of the album's most popular song (by Plex's popularity numbers). Lower it to let in more songs.
+          </div>
+        </div>
+      </div>
+    </>
   );
 }

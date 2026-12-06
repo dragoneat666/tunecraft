@@ -69,6 +69,26 @@ export const api = {
   saveSharing: (playlistId, body) => apiFetch(`/playlists/${playlistId}/sharing`, { method: 'PUT', body }),
   syncSharing: (playlistId) => apiFetch(`/playlists/${playlistId}/sharing/sync`, { method: 'POST' }),
 
+  // Collection playlists: Plex collections to build from, and the Collection
+  // tab (matches, blocks, links, per-song Always/Never). Edits are saved
+  // right away and reach Plex at the next build.
+  getCollections: () => apiFetch('/collections'),
+  searchAlbums: (q) => apiFetch(`/collections/albums?q=${encodeURIComponent(q)}`),
+  getCollectionView: (playlistId, fresh = false) =>
+    apiFetch(`/playlists/${playlistId}/collection${fresh ? '?fresh=1' : ''}`),
+  getCollectionSongs: (playlistId, itemKey, albumKey) =>
+    apiFetch(`/playlists/${playlistId}/collection/songs?item=${encodeURIComponent(itemKey)}&album=${encodeURIComponent(albumKey)}`),
+  setSongOverride: (playlistId, trackKey, body) =>
+    apiFetch(`/playlists/${playlistId}/collection/songs/${encodeURIComponent(trackKey)}`, { method: 'PUT', body }),
+  blockItem: (playlistId, itemKey, title) =>
+    apiFetch(`/playlists/${playlistId}/collection/blocks`, { method: 'POST', body: { itemKey, title } }),
+  unblockItem: (playlistId, itemKey) =>
+    apiFetch(`/playlists/${playlistId}/collection/blocks/${encodeURIComponent(itemKey)}`, { method: 'DELETE' }),
+  setAlbumLink: (playlistId, body) =>
+    apiFetch(`/playlists/${playlistId}/collection/links`, { method: 'POST', body }),
+  setPlaylistCollections: (playlistId, collections) =>
+    apiFetch(`/playlists/${playlistId}/collection/collections`, { method: 'PUT', body: { collections } }),
+
   // Settings
   getSettings: () => apiFetch('/settings'),
   updateSettings: (body) => apiFetch('/settings', { method: 'PUT', body }),

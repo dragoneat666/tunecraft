@@ -31,7 +31,7 @@ function initDb() {
       name TEXT NOT NULL,
       plex_playlist_id TEXT,
       plex_playlist_key TEXT,
-      seed_type TEXT NOT NULL DEFAULT 'artist', -- 'artist' | 'genre'
+      seed_type TEXT NOT NULL DEFAULT 'artist', -- 'artist' | 'genre' | 'collection'
       genre TEXT,
       track_count INTEGER NOT NULL DEFAULT 100,
       track_pool_size INTEGER NOT NULL DEFAULT 30,
@@ -168,6 +168,50 @@ function initDb() {
       UNIQUE(playlist_id, plex_user_id)
     );
 
+    -- Collection playlists (seed_type = 'collection', see
+    -- services/collectionPlaylist.js): the Plex collections a playlist is
+    -- built from. Movie/TV collections are matched to soundtrack albums;
+    -- music collections are used as they are.
+    CREATE TABLE IF NOT EXISTS playlist_collections (
+      playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+      collection_key TEXT NOT NULL,
+      title TEXT,
+      library_title TEXT,
+      library_type TEXT, -- 'movie' | 'show' | 'artist'
+      PRIMARY KEY (playlist_id, collection_key)
+    );
+
+    -- Movies (or music collection items) left out of a collection playlist.
+    CREATE TABLE IF NOT EXISTS playlist_item_blocks (
+      playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+      item_key TEXT NOT NULL,
+      title TEXT,
+      blocked_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (playlist_id, item_key)
+    );
+
+    -- Hand-made soundtrack matches: 'link' adds an album to a movie,
+    -- 'unlink' removes an automatic match.
+    CREATE TABLE IF NOT EXISTS playlist_album_links (
+      playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+      item_key TEXT NOT NULL,
+      album_key TEXT NOT NULL,
+      action TEXT NOT NULL, -- 'link' | 'unlink'
+      item_title TEXT,
+      album_title TEXT,
+      PRIMARY KEY (playlist_id, item_key, album_key)
+    );
+
+    -- Songs set to always or never be in a collection playlist.
+    CREATE TABLE IF NOT EXISTS playlist_song_overrides (
+      playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+      track_key TEXT NOT NULL,
+      mode TEXT NOT NULL, -- 'always' | 'never'
+      track_title TEXT,
+      album_title TEXT,
+      PRIMARY KEY (playlist_id, track_key)
+    );
+
     -- Insert default settings if not present
     INSERT OR IGNORE INTO settings (key, value) VALUES
       ('default_track_count', '100'),
@@ -258,6 +302,14 @@ function initDb() {
   // 'all' = everyone the server is shared with (the default, so existing
   // playlists go to everyone too); 'selected' = only playlist_share_users.
   addColumnIfMissing('playlists', 'share_mode', "share_mode TEXT NOT NULL DEFAULT 'all'");
+
+  // Migration (0.4.0): collection playlists. Which songs of each album are
+  // in: up to songs_per_album, and only songs at least song_cutoff_pct % as
+  // popular as the album's most popular one -- unless ignore_popularity is
+  // on, which puts every song in.
+  addColumnIfMissing('playlists', 'songs_per_album', 'songs_per_album INTEGER');
+  addColumnIfMissing('playlists', 'song_cutoff_pct', 'song_cutoff_pct INTEGER');
+  addColumnIfMissing('playlists', 'ignore_popularity', 'ignore_popularity INTEGER NOT NULL DEFAULT 0');
 
   console.log('[DB] Database initialized');
 }

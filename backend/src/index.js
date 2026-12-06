@@ -43,7 +43,9 @@ app.use((req, res, next) => {
 });
 
 // API routes
+app.use('/api/playlists/:id/collection', require('./routes/collectionPlaylists'));
 app.use('/api/playlists', require('./routes/playlists'));
+app.use('/api/collections', require('./routes/collections'));
 app.use('/api/recommendations', require('./routes/recommendations'));
 app.use('/api/settings', require('./routes/settings'));
 app.use('/api/artists', require('./routes/artists'));

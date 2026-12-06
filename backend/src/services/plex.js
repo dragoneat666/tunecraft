@@ -410,6 +410,102 @@ async function deletePlaylist(playlistKey, token) {
   console.warn(`[Plex] deletePlaylist() completed for key "${playlistKey}"`);
 }
 
+// --- Collections and albums (collection playlists, see collectionPlaylist.js) ---
+
+// Every item of a Plex list endpoint, paged so large libraries/collections
+// don't get cut off after the first page.
+async function fetchAllPaged(path, pageSize = 1000) {
+  const all = [];
+  let start = 0;
+  while (true) {
+    const sep = path.includes('?') ? '&' : '?';
+    const data = await plexGet(`${path}${sep}X-Plex-Container-Start=${start}&X-Plex-Container-Size=${pageSize}`);
+    const batch = data?.MediaContainer?.Metadata || [];
+    all.push(...batch);
+    const total = data?.MediaContainer?.totalSize ?? data?.MediaContainer?.size ?? batch.length;
+    start += batch.length;
+    if (batch.length === 0 || start >= total) break;
+  }
+  return all;
+}
+
+// Movie, TV and music libraries with their collections, for the "build from
+// collections" picker.
+async function getCollectionsByLibrary() {
+  const data = await plexGet('/library/sections');
+  const sections = (data?.MediaContainer?.Directory || [])
+    .filter(s => ['movie', 'show', 'artist'].includes(s.type) && !(s.type === 'artist' && /audio ?books?|podcasts?/i.test(s.title || '')));
+  const out = [];
+  for (const s of sections) {
+    let cols = [];
+    try {
+      const c = await plexGet(`/library/sections/${s.key}/collections`);
+      cols = c?.MediaContainer?.Metadata || [];
+    } catch (err) {
+      console.warn(`[Plex] Couldn't list collections in "${s.title}":`, err.message);
+    }
+    if (!cols.length) continue;
+    out.push({
+      key: String(s.key),
+      title: s.title,
+      type: s.type,
+      collections: cols.map(c => ({
+        key: String(c.ratingKey),
+        title: c.title,
+        count: c.childCount != null ? Number(c.childCount) : null,
+        subtype: c.subtype || null,
+        smart: c.smart === '1' || c.smart === 1 || c.smart === true,
+      })).sort((a, b) => a.title.localeCompare(b.title)),
+    });
+  }
+  return out;
+}
+
+async function getCollectionItems(collectionKey) {
+  return fetchAllPaged(`/library/collections/${collectionKey}/children`, 500);
+}
+
+// Every album in every music library, cached for 5 minutes (a collection
+// playlist page or build looks titles up in it many times).
+let albumIndexCache = { data: null, expiresAt: 0 };
+// Audiobook libraries are also "music" (artist) libraries to Plex; they're
+// left out of soundtrack matching and album search.
+const AUDIOBOOK_LIBRARY = /audio ?books?|podcasts?/i;
+
+async function getAllAlbums({ fresh = false } = {}) {
+  if (!fresh && albumIndexCache.data && Date.now() < albumIndexCache.expiresAt) return albumIndexCache.data;
+  const libraries = (await getMusicLibraries()).filter(l => !AUDIOBOOK_LIBRARY.test(l.title || ''));
+  const albums = [];
+  for (const lib of libraries) {
+    const items = await fetchAllPaged(`/library/sections/${lib.key}/all?type=9`);
+    for (const a of items) {
+      albums.push({
+        ratingKey: String(a.ratingKey),
+        title: a.title,
+        artist: a.parentTitle,
+        artistKey: a.parentRatingKey != null ? String(a.parentRatingKey) : null,
+        year: a.year || null,
+        studio: a.studio || null,
+        genres: (a.Genre || []).map(g => g.tag),
+        thumb: a.thumb || null,
+      });
+    }
+  }
+  albumIndexCache = { data: albums, expiresAt: Date.now() + ARTIST_INDEX_TTL_MS };
+  return albums;
+}
+
+// An album's tracks, cached for 5 minutes per album.
+const albumTracksCache = new Map();
+async function getAlbumTracks(albumKey, { fresh = false } = {}) {
+  const hit = albumTracksCache.get(String(albumKey));
+  if (!fresh && hit && Date.now() < hit.expiresAt) return hit.data;
+  const data = await plexGet(`/library/metadata/${albumKey}/children`);
+  const tracks = data?.MediaContainer?.Metadata || [];
+  albumTracksCache.set(String(albumKey), { data: tracks, expiresAt: Date.now() + ARTIST_INDEX_TTL_MS });
+  return tracks;
+}
+
 // Test connection
 async function testConnection() {
   try {
@@ -437,6 +533,10 @@ module.exports = {
   findPlaylistByTitle,
   getPlaylistItems,
   getMachineId,
+  getCollectionsByLibrary,
+  getCollectionItems,
+  getAllAlbums,
+  getAlbumTracks,
   createPlaylist,
   updatePlaylistItems,
   deletePlaylist,

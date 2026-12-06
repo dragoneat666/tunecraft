@@ -3,6 +3,8 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { api } from '../hooks/useApi';
 import LidarrMatchPicker from '../components/LidarrMatchPicker';
 import ArtistInput from '../components/ArtistInput';
+import CollectionTab from '../components/CollectionTab';
+import { CollectionSongSettings } from './NewPlaylist';
 
 function WeightLabel({ weight }) {
   if (weight === 0) return <span style={{ color: '#e05252', fontSize: 12 }}>Excluded</span>;
@@ -86,10 +88,18 @@ export default function PlaylistDetail() {
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(null);
   const [pickerRec, setPickerRec] = useState(null); // rec currently being matched against MusicBrainz
+  const [reloadKey, setReloadKey] = useState(0); // bumped after a rebuild so the Collection tab re-reads
 
   useEffect(() => {
     load();
   }, [id]);
+
+  const isCollection = playlist?.seed_type === 'collection';
+  // Collection playlists open on their Collection tab instead of Seeds.
+  useEffect(() => {
+    if (isCollection && ['seeds', 'recommendations', 'artists', 'songtest'].includes(tab)) setTab('collection');
+    if (playlist && !isCollection && tab === 'collection') setTab('seeds');
+  }, [isCollection, playlist?.id]);
 
   async function load() {
     try {
@@ -108,8 +118,10 @@ export default function PlaylistDetail() {
       setError(null);
       const result = await api.rebuildPlaylist(id);
       const shared = sharingSummaryText(result.sharing);
-      setSuccess(`Rebuilt: ${result.trackCount} tracks added${shared ? `. ${shared}` : ''}`);
+      const fromIn = result.songsIn != null ? ` (from ${result.songsIn} songs that are in)` : '';
+      setSuccess(`Rebuilt: ${result.trackCount} tracks added${fromIn}${shared ? `. ${shared}` : ''}`);
       await load();
+      setReloadKey(k => k + 1);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -257,7 +269,9 @@ export default function PlaylistDetail() {
           <h1 className="page-title" style={{ marginTop: 8 }}>{playlist.name}</h1>
           <div style={{ fontSize: 13, color: '#888', marginTop: 4, display: 'flex', gap: '4px 16px', flexWrap: 'wrap' }}>
             <span>🎵 {playlist.tracks?.length || 0} tracks</span>
-            <span>🌱 {playlist.seeds?.length || 0} seed artists</span>
+            {isCollection
+              ? <span>🎬 From collections</span>
+              : <span>🌱 {playlist.seeds?.length || 0} seed artists</span>}
             <span>🔄 {playlist.refresh_schedule}</span>
             {playlist.last_refreshed_at && (
               <span>Last: {new Date(playlist.last_refreshed_at).toLocaleDateString()}</span>
@@ -276,8 +290,12 @@ export default function PlaylistDetail() {
       {success && <div className="alert alert-success">✅ {success} <button onClick={() => setSuccess(null)} style={{ marginLeft: 8, background: 'none', border: 'none', color: 'inherit', cursor: 'pointer' }}>✕</button></div>}
 
       <div className="tabs">
-        {['seeds', 'recommendations', 'tracks', 'artists', 'sharing', 'songtest', 'settings'].map(t => (
+        {(isCollection
+          ? ['collection', 'tracks', 'sharing', 'settings']
+          : ['seeds', 'recommendations', 'tracks', 'artists', 'sharing', 'songtest', 'settings']
+        ).map(t => (
           <button key={t} className={`tab ${tab === t ? 'active' : ''}`} onClick={() => setTab(t)}>
+            {t === 'collection' && '🎬 Collection'}
             {t === 'seeds' && `🌱 Seeds (${playlist.seeds?.length || 0})`}
             {t === 'recommendations' && `💡 Recommendations (${playlist.recommendations?.length || 0})`}
             {t === 'tracks' && `🎵 Tracks (${playlist.tracks?.length || 0})`}
@@ -289,7 +307,11 @@ export default function PlaylistDetail() {
         ))}
       </div>
 
-      {tab === 'seeds' && (
+      {tab === 'collection' && isCollection && (
+        <CollectionTab playlistId={id} reloadKey={reloadKey} />
+      )}
+
+      {tab === 'seeds' && !isCollection && (
         <div className="card">
           <div className="card-title">Seed Artists</div>
           <p style={{ fontSize: 13, color: '#888', marginBottom: 16 }}>
@@ -481,7 +503,10 @@ export default function PlaylistDetail() {
       )}
 
       {tab === 'settings' && (
-        <PlaylistSettings playlist={playlist} onUpdate={load} />
+        <PlaylistSettings
+          playlist={playlist}
+          onUpdate={async () => { await load(); setReloadKey(k => k + 1); }}
+        />
       )}
     </div>
   );
@@ -823,6 +848,11 @@ function PlaylistSettings({ playlist, onUpdate }) {
   // so what's shown here is always what the playlist is actually building
   // with, never a misleading blank/zero.
   const [seedPercentage, setSeedPercentage] = useState(playlist.seed_percentage ?? 30);
+  // Collection playlists (NULL before they were set = the defaults)
+  const isCollection = playlist.seed_type === 'collection';
+  const [songsPerAlbum, setSongsPerAlbum] = useState(playlist.songs_per_album ?? 10);
+  const [cutoffPct, setCutoffPct] = useState(playlist.song_cutoff_pct ?? 20);
+  const [ignorePopularity, setIgnorePopularity] = useState(!!playlist.ignore_popularity);
   const [saving, setSaving] = useState(false);
   const [success, setSuccess] = useState(null);
 
@@ -830,13 +860,21 @@ function PlaylistSettings({ playlist, onUpdate }) {
     e.preventDefault();
     try {
       setSaving(true);
-      await api.updatePlaylist(playlist.id, {
-        track_count: parseInt(trackCount),
-        track_pool_size: parseInt(poolSize),
-        refresh_schedule: schedule,
-        seed_percentage: parseInt(seedPercentage),
-      });
-      setSuccess('Settings saved');
+      await api.updatePlaylist(playlist.id, isCollection
+        ? {
+          track_count: parseInt(trackCount),
+          refresh_schedule: schedule,
+          songs_per_album: parseInt(songsPerAlbum),
+          song_cutoff_pct: parseInt(cutoffPct),
+          ignore_popularity: ignorePopularity,
+        }
+        : {
+          track_count: parseInt(trackCount),
+          track_pool_size: parseInt(poolSize),
+          refresh_schedule: schedule,
+          seed_percentage: parseInt(seedPercentage),
+        });
+      setSuccess(isCollection ? 'Settings saved. The Collection tab shows what changed; Plex gets it at the next rebuild.' : 'Settings saved');
       await onUpdate();
     } catch (err) {
       alert(err.message);
@@ -858,6 +896,14 @@ function PlaylistSettings({ playlist, onUpdate }) {
             How many total songs the playlist will contain
           </div>
         </div>
+        {isCollection && (
+          <CollectionSongSettings
+            songsPerAlbum={songsPerAlbum} setSongsPerAlbum={setSongsPerAlbum}
+            cutoffPct={cutoffPct} setCutoffPct={setCutoffPct}
+            ignorePopularity={ignorePopularity} setIgnorePopularity={setIgnorePopularity}
+          />
+        )}
+        {!isCollection && (<>
         <div className="form-group">
           <label className="form-label">Top songs pool size per artist</label>
           <input type="number" min="5" max="100" className="form-input"
@@ -876,6 +922,7 @@ function PlaylistSettings({ playlist, onUpdate }) {
             Settings to affect other playlists created from now on.
           </div>
         </div>
+        </>)}
         <div className="form-group">
           <label className="form-label">Refresh schedule</label>
           <select className="form-select" value={schedule} onChange={e => setSchedule(e.target.value)}>
