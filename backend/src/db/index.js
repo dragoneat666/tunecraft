@@ -168,6 +168,17 @@ function initDb() {
       UNIQUE(playlist_id, plex_user_id)
     );
 
+    -- People who deleted their copy of a playlist in Plex. They aren't sent
+    -- it again (even when the playlist goes to everyone) until they're
+    -- checked again on its Who gets it tab, which deletes the row.
+    CREATE TABLE IF NOT EXISTS playlist_share_removals (
+      playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+      plex_user_id TEXT NOT NULL,
+      user_title TEXT,
+      removed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (playlist_id, plex_user_id)
+    );
+
     -- Collection playlists (seed_type = 'collection', see
     -- services/collectionPlaylist.js): the Plex collections a playlist is
     -- built from. Movie/TV collections are matched to soundtrack albums;
@@ -310,6 +321,14 @@ function initDb() {
   addColumnIfMissing('playlists', 'songs_per_album', 'songs_per_album INTEGER');
   addColumnIfMissing('playlists', 'song_cutoff_pct', 'song_cutoff_pct INTEGER');
   addColumnIfMissing('playlists', 'ignore_popularity', 'ignore_popularity INTEGER NOT NULL DEFAULT 0');
+
+  // Migration (0.5.0): "Radio:" playlists made in someone's own Plex profile
+  // (not the main account). owner_plex_user_id is that person's plex.tv user
+  // id; their playlist is kept as their copy (playlist_user_copies), and it
+  // starts out shared with just them. NULL = made in the main account or on
+  // the website.
+  addColumnIfMissing('playlists', 'owner_plex_user_id', 'owner_plex_user_id TEXT');
+  addColumnIfMissing('playlists', 'owner_title', 'owner_title TEXT');
 
   console.log('[DB] Database initialized');
 }

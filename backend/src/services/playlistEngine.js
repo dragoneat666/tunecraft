@@ -3,6 +3,7 @@ const plex = require('./plex');
 const songPopularity = require('./songPopularity');
 const similarityRanking = require('./similarityRanking');
 const playlistSharing = require('./playlistSharing');
+const plexUsers = require('./plexUsers');
 const playlistWriter = require('./playlistWriter');
 const collectionPlaylist = require('./collectionPlaylist');
 
@@ -47,6 +48,17 @@ function shuffle(arr) {
     [a[i], a[j]] = [a[j], a[i]];
   }
   return a;
+}
+
+// The artist of a playlist item, for turning songs into seed artists. A
+// song from a compilation has "Various Artists" as its album artist, so its
+// own track artist is used instead (and a song with neither counts as none).
+function itemArtist(item) {
+  const albumArtist = item.grandparentTitle;
+  if (albumArtist && !/^various artists$/i.test(albumArtist.trim())) return albumArtist;
+  const trackArtist = item.originalTitle;
+  if (trackArtist && !/^various artists$/i.test(trackArtist.trim())) return trackArtist;
+  return null;
 }
 
 // If the playlist already exists in Plex, check its current items for any
@@ -111,16 +123,29 @@ function shuffle(arr) {
 // happened in practice once real playlists exercised it, so it's matched
 // to the same normalize/alnum-only comparison plex.js's own artist lookup
 // uses, rather than a plain toLowerCase().
+//
+// A playlist someone made in their own profile also reads their copy, so a
+// song they drag into it in Plex counts the same way (other people's copies
+// don't: one person's edits shouldn't change everyone's playlist).
 async function reconcileManualAdditions(playlist, seeds) {
-  if (!playlist.plex_playlist_key) return 0;
-
-  let existingItems;
-  try {
-    existingItems = await plex.getPlaylistItems(playlist.plex_playlist_key);
-  } catch (err) {
-    console.warn(`[Engine] Couldn't check "${playlist.name}" for manually added artists:`, err.message);
-    return 0;
+  const existingItems = [];
+  let sources = 0;
+  if (playlist.plex_playlist_key) {
+    try {
+      existingItems.push(...await plex.getPlaylistItems(playlist.plex_playlist_key));
+      sources++;
+    } catch (err) {
+      console.warn(`[Engine] Couldn't check "${playlist.name}" for manually added artists:`, err.message);
+    }
   }
+  if (playlist.owner_plex_user_id != null) {
+    const owner = await playlistSharing.getOwnerCopy(playlist);
+    if (owner.state === 'ok') {
+      existingItems.push(...owner.items);
+      sources++;
+    }
+  }
+  if (!sources) return 0;
 
   // Tracks Tunecraft itself wrote into this playlist on the last build,
   // keyed by ratingKey. String()'d on both sides because better-sqlite3
@@ -158,7 +183,7 @@ async function reconcileManualAdditions(playlist, seeds) {
   // Drop anything Tunecraft itself added last build before even looking at
   // names — see the ratingKey comment above for why this has to come first.
   const newItems = existingItems.filter(i => !lastBuildRatingKeys.has(String(i.ratingKey)));
-  const newArtists = [...new Set(newItems.map(i => i.grandparentTitle).filter(Boolean))];
+  const newArtists = [...new Set(newItems.map(itemArtist).filter(Boolean))];
 
   const addedNames = [];
   // Keep the specific track(s) that triggered each promotion, not just the
@@ -178,7 +203,7 @@ async function reconcileManualAdditions(playlist, seeds) {
       addKnown(artist);
       addedNames.push(artist);
       const examples = newItems
-        .filter(i => i.grandparentTitle === artist)
+        .filter(i => itemArtist(i) === artist)
         .slice(0, 5)
         .map(i => `"${i.title}"${i.parentTitle ? ` (${i.parentTitle})` : ''}${i.ratingKey ? ` [ratingKey ${i.ratingKey}]` : ''}`)
         .join(', ');
@@ -215,16 +240,18 @@ async function buildPlaylist(playlistId) {
   let seeds = db.prepare(
     'SELECT * FROM playlist_seeds WHERE playlist_id = ? ORDER BY weight DESC'
   ).all(playlistId);
-  if (!seeds.length) throw new Error(`Playlist ${playlistId} has no seeds`);
 
   // Pick up any artist added by hand directly in Plex before we rebuild —
-  // see reconcileManualAdditions for why this has to happen first.
+  // see reconcileManualAdditions for why this has to happen first. (Checked
+  // before the "no seeds" error, so a playlist whose name isn't an artist
+  // still builds from the songs put in it.)
   const manuallyAdded = await reconcileManualAdditions(playlist, seeds);
   if (manuallyAdded > 0) {
     seeds = db.prepare(
       'SELECT * FROM playlist_seeds WHERE playlist_id = ? ORDER BY weight DESC'
     ).all(playlistId);
   }
+  if (!seeds.length) throw new Error(`Playlist ${playlistId} has no seeds`);
 
   console.log(`[Engine] Building playlist "${playlist.name}" with ${seeds.length} seed(s)`);
 
@@ -569,9 +596,10 @@ async function buildPlaylist(playlistId) {
 // "Radio: Metallica and Avenged Sevenfold" → { type: 'artist', seeds: ['Metallica', 'Avenged Sevenfold'] }
 // "Radio: Metal" → needs genre check
 function parseRadioPlaylistName(name) {
-  const prefix = 'Radio:';
-  if (!name.startsWith(prefix)) return null;
-  const content = name.slice(prefix.length).trim();
+  const m = (name || '').match(/^radio:\s*(.*)$/i);
+  if (!m) return null;
+  const content = m[1].trim();
+  if (!content) return { type: 'artist', seeds: [] };
   // Check if it's "Artist and Artist" format
   if (content.includes(' and ')) {
     const parts = content.split(' and ').map(s => s.trim()).filter(Boolean);
@@ -591,10 +619,20 @@ function generatePlaylistName(seeds, genre = null) {
 
 // Scan Plex for new Radio: playlists, and check already-managed playlists
 // for artists added by hand directly in Plex since the last build.
-async function scanForNewRadioPlaylists() {
+// One scan at a time: the 15-minute timer and the Scan button share a run
+// that's already going, so the same new playlist can't be picked up twice.
+let scanInProgress = null;
+function scanForNewRadioPlaylists() {
+  if (!scanInProgress) {
+    scanInProgress = runScan().finally(() => { scanInProgress = null; });
+  }
+  return scanInProgress;
+}
+
+async function runScan() {
   console.log('[Engine] Scanning Plex for new Radio: playlists...');
   const plexPlaylists = await plex.getRadioPlaylists();
-  const managed = db.prepare('SELECT id, plex_playlist_key, name, seed_type FROM playlists').all();
+  const managed = db.prepare('SELECT * FROM playlists').all();
   // A one-line snapshot of what Tunecraft currently believes each managed
   // playlist's Plex key is, on every single scan cycle. On its own this
   // looks unnecessary, but it's what turns "the Plex key changed at some
@@ -611,6 +649,7 @@ async function scanForNewRadioPlaylists() {
   );
 
   const results = [];
+  const claimedNames = new Set();
 
   // Brand new "Radio:" playlists Tunecraft hasn't seen before.
   if (newPlaylists.length) {
@@ -630,7 +669,6 @@ async function scanForNewRadioPlaylists() {
     // "new" DB row starts with zero seed/track history — and promote all
     // of them to seeds at once. Guarding against claiming the same name
     // twice in one pass keeps Tunecraft from ever adopting a duplicate.
-    const claimedNames = new Set();
 
     for (const plexPlaylist of newPlaylists) {
       try {
@@ -689,6 +727,21 @@ async function scanForNewRadioPlaylists() {
     console.log('[Engine] No new Radio: playlists found');
   }
 
+  // Everyone else's playlists (family profiles and friends), read with
+  // their own tokens: first to notice copies people deleted, then to pick up
+  // "Radio:" playlists made in their profiles, which the main account can't
+  // see. The copies on record are read before their playlists, so a copy
+  // made while this runs can't look deleted.
+  const copiesOnRecord = db.prepare(
+    'SELECT * FROM playlist_user_copies WHERE plex_playlist_key IS NOT NULL AND synced_at IS NOT NULL'
+  ).all();
+  const profiles = await readProfiles();
+  if (profiles) {
+    await checkForDeletedCopies(profiles, copiesOnRecord);
+    for (const name of claimedNames) managedNames.add(name);
+    results.push(...await adoptProfilePlaylists(profiles, { managedNames, claimedNames }));
+  }
+
   // Already-managed playlists: check each for artists added by hand
   // directly in Plex since the last build (e.g. dragging a track into the
   // playlist), and rebuild only the ones where something actually changed.
@@ -696,9 +749,12 @@ async function scanForNewRadioPlaylists() {
   // of only ever finding brand-new ones.
   const alreadyHandled = new Set(results.map(r => r.playlistId));
   for (const p of managed) {
+    if (alreadyHandled.has(p.id)) continue;
+    // Deleted since the scan started (its creator deleted it in Plex).
+    if (!db.prepare('SELECT 1 FROM playlists WHERE id = ?').get(p.id)) continue;
     // Collection playlists have no seed artists, so a song dragged into one
     // in Plex isn't turned into a seed (the next build just replaces it).
-    if (alreadyHandled.has(p.id) || !p.plex_playlist_key || p.seed_type === 'collection') continue;
+    if (!p.plex_playlist_key || p.seed_type === 'collection') continue;
     try {
       const seeds = db.prepare('SELECT * FROM playlist_seeds WHERE playlist_id = ?').all(p.id);
       const added = await reconcileManualAdditions(p, seeds);
@@ -717,6 +773,186 @@ async function scanForNewRadioPlaylists() {
   }
 
   return results;
+}
+
+// Profile playlists already reported as not usable yet, and the profiles
+// that couldn't be read last time, so the 15-minute scan doesn't repeat the
+// same log line all day.
+const reportedProfilePlaylists = new Set();
+let lastUnreadableProfiles = '';
+
+// Is `name` an artist in the library, by its exact name (ignoring case,
+// "The " and punctuation)? Stricter than plex.findArtist's "contains"
+// fallback, so a playlist called "Radio: Workout" can't latch onto some
+// artist that merely has "workout" in its name.
+async function exactArtistName(name) {
+  const match = await plex.findArtist(name);
+  if (!match) return null;
+  const same = plex.normalizeArtistName(match.title) === plex.normalizeArtistName(name)
+    || (plex.alnumOnly(name) && plex.alnumOnly(match.title) === plex.alnumOnly(name));
+  return same ? match.title : null;
+}
+
+// Every shared user's audio playlists (family profiles and friends), read
+// with their own token. Returns [{ user, playlists }] for the ones that could
+// be read, or null if the user list itself couldn't be fetched.
+async function readProfiles() {
+  let users;
+  try {
+    users = await plexUsers.getUsersWithTokens();
+  } catch (err) {
+    console.warn(`[Engine] Couldn't list Plex users to check their playlists: ${err.message}`);
+    return null;
+  }
+  const profiles = [];
+  const unreadable = [];
+  for (const user of users) {
+    if (!user.token || !user.hasMusic) continue;
+    try {
+      profiles.push({ user, playlists: await plex.getAllPlaylists(user.token) });
+    } catch (err) {
+      unreadable.push(user.title);
+    }
+  }
+  const unreadableNow = unreadable.sort().join(', ');
+  if (unreadableNow !== lastUnreadableProfiles) {
+    if (unreadableNow) console.warn(`[Engine] Couldn't read the playlists of: ${unreadableNow}`);
+    lastUnreadableProfiles = unreadableNow;
+  }
+  return profiles;
+}
+
+// Copies people have deleted in Plex: a copy on record that's no longer in
+// that person's playlists. Each one is checked once more with Plex (a 404
+// on the copy itself) and against the database (still the same copy, and
+// not being updated right now) before it counts, so a slow or odd answer
+// from Plex can't take someone off a playlist. See
+// playlistSharing.userDeletedTheirCopy for what happens then.
+async function checkForDeletedCopies(profiles, copiesOnRecord) {
+  const byUser = new Map(profiles.map(p => [p.user.id, p]));
+  for (const copy of copiesOnRecord) {
+    const profile = byUser.get(String(copy.plex_user_id));
+    if (!profile) continue; // their playlists couldn't be read this time
+    const theirs = profile.playlists;
+    if (theirs.some(p => p.key === copy.plex_playlist_key
+      || (copy.plex_playlist_id && String(p.ratingKey) === String(copy.plex_playlist_id)))) continue;
+    if (playlistSharing.isSyncing(copy.playlist_id)) continue;
+    try {
+      await plex.getPlaylistItems(copy.plex_playlist_key, profile.user.token);
+      continue; // still there after all
+    } catch (err) {
+      if (err.status !== 404) continue;
+    }
+    const now = db.prepare('SELECT plex_playlist_key FROM playlist_user_copies WHERE id = ?').get(copy.id);
+    if (!now || now.plex_playlist_key !== copy.plex_playlist_key || playlistSharing.isSyncing(copy.playlist_id)) continue;
+    try {
+      await playlistSharing.userDeletedTheirCopy(copy.playlist_id, profile.user.id, profile.user.title);
+    } catch (err) {
+      console.error(`[Engine] Couldn't record that ${profile.user.title} deleted a playlist:`, err.message);
+    }
+  }
+}
+
+// "Radio:" playlists people made in their own Plex profiles (family
+// profiles and friends). The main account can't see those, so each user's
+// playlists are read with their own token (see plexUsers.js). Each new one
+// becomes a Tunecraft playlist: the main account holds the real one, the
+// playlist the person made becomes their copy, and it's shared with just
+// them. Its seeds are the artists named after "Radio:" that are in the
+// library plus the artists of any songs already in it, so "Radio: Workout"
+// with a few songs in it works even though no artist is called Workout.
+// Playlists with the same name as one Tunecraft already has are left alone
+// (that includes the copies Tunecraft itself puts in people's accounts).
+async function adoptProfilePlaylists(profiles, { managedNames, claimedNames }) {
+  const copyKeys = new Set(
+    db.prepare('SELECT plex_user_id, plex_playlist_key FROM playlist_user_copies WHERE plex_playlist_key IS NOT NULL')
+      .all().map(r => `${r.plex_user_id}|${r.plex_playlist_key}`)
+  );
+
+  const found = [];
+  for (const { user, playlists } of profiles) {
+    for (const p of playlists) {
+      if (!/^radio:/i.test(p.title || '') || p.smart) continue;
+      if (copyKeys.has(`${user.id}|${p.key}`)) continue;
+      if (managedNames.has(p.title.toLowerCase())) continue;
+      found.push({ user, playlist: p });
+    }
+  }
+  if (!found.length) return [];
+
+  const results = [];
+  found.sort((a, b) => (a.playlist.addedAt || 0) - (b.playlist.addedAt || 0));
+  for (const { user, playlist: p } of found) {
+    const nameLower = p.title.toLowerCase();
+    const reportKey = `${user.id}|${p.key}`;
+    if (claimedNames.has(nameLower)) {
+      if (!reportedProfilePlaylists.has(reportKey)) {
+        console.log(`[Engine] Skipping "${p.title}" in ${user.title}'s profile: another playlist with this name was picked up first.`);
+        reportedProfilePlaylists.add(reportKey);
+      }
+      continue;
+    }
+    try {
+      const adopted = await adoptProfilePlaylist(user, p, reportKey);
+      if (adopted) {
+        claimedNames.add(nameLower);
+        managedNames.add(nameLower);
+        results.push(adopted);
+      }
+    } catch (err) {
+      console.error(`[Engine] Failed to pick up "${p.title}" from ${user.title}'s profile:`, err.message);
+    }
+  }
+  return results;
+}
+
+async function adoptProfilePlaylist(user, p, reportKey) {
+  const items = await plex.getPlaylistItems(p.key, user.token);
+  const parsed = parseRadioPlaylistName(p.title) || { seeds: [] };
+  const seeds = [];
+  const seen = new Set();
+  const addSeed = (name) => {
+    const k = plex.normalizeArtistName(name);
+    if (!name || seen.has(k)) return;
+    seen.add(k);
+    seeds.push(name);
+  };
+  for (const name of parsed.seeds) addSeed(await exactArtistName(name));
+  for (const item of items) addSeed(itemArtist(item));
+
+  if (!seeds.length) {
+    if (!reportedProfilePlaylists.has(reportKey)) {
+      const named = parsed.seeds.length ? `"${parsed.seeds.join('" and "')}" isn't an artist in the library` : 'it names no artist';
+      console.log(`[Engine] Found "${p.title}" in ${user.title}'s profile, but ${named} and it has no songs yet. It'll be picked up once a few songs are added to it.`);
+      reportedProfilePlaylists.add(reportKey);
+    }
+    return null;
+  }
+
+  const defaultSeedPercentage = parseInt(getSetting('default_seed_percentage') || '20', 10);
+  const defaultTrackCount = parseInt(getSetting('default_track_count') || '100', 10);
+  const defaultTrackPoolSize = parseInt(getSetting('default_track_pool_size') || '30', 10);
+  const defaultRefreshSchedule = getSetting('default_refresh_schedule') || 'weekly';
+  const playlistId = db.transaction(() => {
+    const info = db.prepare(`
+      INSERT INTO playlists (name, seed_type, seed_percentage, track_count, track_pool_size, refresh_schedule, share_mode, owner_plex_user_id, owner_title)
+      VALUES (?, 'artist', ?, ?, ?, ?, 'selected', ?, ?)
+    `).run(p.title, defaultSeedPercentage, defaultTrackCount, defaultTrackPoolSize, defaultRefreshSchedule, user.id, user.title);
+    const id = Number(info.lastInsertRowid);
+    db.prepare('INSERT OR IGNORE INTO playlist_share_users (playlist_id, plex_user_id) VALUES (?, ?)').run(id, user.id);
+    // Their playlist is their copy: builds update it in place.
+    db.prepare(`
+      INSERT INTO playlist_user_copies (playlist_id, plex_user_id, user_title, plex_playlist_key, plex_playlist_id)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(id, user.id, user.title, p.key, p.ratingKey == null ? null : String(p.ratingKey));
+    const insertSeed = db.prepare('INSERT OR IGNORE INTO playlist_seeds (playlist_id, artist_name, weight) VALUES (?, ?, 5)');
+    for (const seed of seeds) insertSeed.run(id, seed);
+    return id;
+  })();
+
+  console.log(`[Engine] Picked up "${p.title}" from ${user.title}'s profile, shared with just them. Seeds: ${seeds.join(', ')}`);
+  const result = await buildPlaylist(playlistId);
+  return { playlistId, name: p.title, owner: user.title, ...result };
 }
 
 // Refresh all playlists due for weekly refresh (runs Monday morning)

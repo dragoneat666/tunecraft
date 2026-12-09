@@ -304,10 +304,11 @@ async function getAllPlaylists(token) {
   return data?.MediaContainer?.Metadata || [];
 }
 
-// Get playlists matching Radio: pattern
-async function getRadioPlaylists() {
-  const all = await getAllPlaylists();
-  return all.filter(p => p.title?.startsWith('Radio:'));
+// Playlists whose name starts with "Radio:" (any capitalization). Pass
+// another user's token to look in their account instead of the main one.
+async function getRadioPlaylists(token) {
+  const all = await getAllPlaylists(token);
+  return all.filter(p => /^radio:/i.test(p.title || '') && !p.smart);
 }
 
 // Find an existing playlist by exact title match (case-insensitive).
@@ -330,9 +331,9 @@ async function findPlaylistByTitle(title) {
 }
 
 // Get items in a playlist
-async function getPlaylistItems(playlistKey) {
+async function getPlaylistItems(playlistKey, token) {
   const basePath = playlistBasePath(playlistKey);
-  const data = await plexGet(`${basePath}/items`);
+  const data = await plexGet(`${basePath}/items`, token);
   return data?.MediaContainer?.Metadata || [];
 }
 
@@ -393,9 +394,11 @@ async function deletePlaylist(playlistKey, token) {
     await plexDelete(playlistBasePath(playlistKey), token);
     return;
   }
-  // For the main account, this has exactly one caller in the whole codebase
-  // (the DELETE /api/playlists/:id route, and only when deleteFromPlex=true)
-  // — which makes it the prime suspect any time a Plex playlist vanishes
+  // For the main account, this has two callers: the DELETE
+  // /api/playlists/:id route (only when deleteFromPlex=true), and
+  // playlistSharing.ownerDeletedTheirCopy (someone deleted a playlist they
+  // made in their own profile and nobody else gets it). That makes it the
+  // prime suspect any time a Plex playlist vanishes
   // without anyone remembering deleting it. Logging every call here, with
   // a stack trace, means if it ever fires from somewhere unexpected (or
   // more often than a human is actually clicking delete), that's captured

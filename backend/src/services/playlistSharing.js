@@ -10,6 +10,19 @@
 // with who can see the music library, including people added later) or
 // 'selected' (only the people in playlist_share_users). Someone who is
 // unchecked has their copy deleted on the next update.
+//
+// Someone who deletes their copy in Plex isn't sent it again: they're
+// recorded in playlist_share_removals (and taken off the picked list), so
+// they show as unchecked on the Who gets it tab, with the date they deleted
+// it, until they're checked again. That holds with "everyone" too: people
+// added later still get it, just not the ones who deleted it. It's noticed
+// when an update finds their copy gone, or by the 15-minute scan
+// (playlistEngine compares everyone's playlists with the copies on record).
+//
+// A "Radio:" playlist someone makes in their own profile (see
+// playlistEngine.scanForNewRadioPlaylists) has an owner: the playlist they
+// made becomes their copy, and it starts out shared with just them. If they
+// delete it, see ownerDeletedTheirCopy.
 const { db } = require('../db');
 const plex = require('./plex');
 const plexUsers = require('./plexUsers');
@@ -29,10 +42,40 @@ function getSelectedIds(playlistId) {
   );
 }
 
+function isOwner(playlist, userId) {
+  return playlist.owner_plex_user_id != null && String(playlist.owner_plex_user_id) === String(userId);
+}
+
+function getRemovals(playlistId) {
+  return new Map(
+    db.prepare('SELECT plex_user_id, removed_at FROM playlist_share_removals WHERE playlist_id = ?')
+      .all(playlistId).map(r => [String(r.plex_user_id), r.removed_at])
+  );
+}
+
 function wantedUserIds(playlist, users) {
-  if (getMode(playlist) === 'all') return new Set(users.filter(u => u.hasMusic).map(u => u.id));
+  const removed = getRemovals(playlist.id);
+  if (getMode(playlist) === 'all') return new Set(users.filter(u => u.hasMusic && !removed.has(u.id)).map(u => u.id));
   const selected = getSelectedIds(playlist.id);
-  return new Set(users.filter(u => selected.has(u.id)).map(u => u.id));
+  return new Set(users.filter(u => selected.has(u.id) && !removed.has(u.id)).map(u => u.id));
+}
+
+// This person deleted their copy in Plex: remember it, take them off the
+// picked list, and forget the copy.
+function recordRemoval(playlist, userId, userTitle) {
+  db.transaction(() => {
+    db.prepare(`
+      INSERT INTO playlist_share_removals (playlist_id, plex_user_id, user_title) VALUES (?, ?, ?)
+      ON CONFLICT(playlist_id, plex_user_id) DO UPDATE SET user_title = excluded.user_title, removed_at = CURRENT_TIMESTAMP
+    `).run(playlist.id, String(userId), userTitle || null);
+    db.prepare('DELETE FROM playlist_share_users WHERE playlist_id = ? AND plex_user_id = ?').run(playlist.id, String(userId));
+    db.prepare('DELETE FROM playlist_user_copies WHERE playlist_id = ? AND plex_user_id = ?').run(playlist.id, String(userId));
+  })();
+  console.log(`[Sharing] ${userTitle || `User ${userId}`} deleted "${playlist.name}" in Plex. They won't be sent it again unless they're checked on its Who gets it tab.`);
+}
+
+function isSyncing(playlistId) {
+  return running.has(Number(playlistId));
 }
 
 const upsertCopy = () => db.prepare(`
@@ -60,6 +103,7 @@ const recordError = () => db.prepare(`
 // the main playlist currently holds. Never throws for one person's failure:
 // those are recorded on that person's row and returned in `failed`.
 async function syncCopies(playlistId, { fresh = false } = {}) {
+  playlistId = Number(playlistId);
   if (running.has(playlistId)) {
     throw new Error('This playlist is already being sent to other users. Try again in a minute.');
   }
@@ -124,7 +168,16 @@ async function syncCopies(playlistId, { fresh = false } = {}) {
             action = 'updated';
           } catch (err) {
             if (err.status !== 404) throw err;
-            key = null; // they deleted it; make a new one below
+            // They deleted it: don't give it back.
+            if (isOwner(playlist, userId)) {
+              // The person who made it: the next scan tidies up
+              // (ownerDeletedTheirCopy), which can delete the playlist.
+              recordError().run(playlistId, userId, user.title, 'They deleted it in Plex');
+            } else {
+              recordRemoval(playlist, userId, user.title);
+            }
+            summary.skipped.push({ user: user.title, error: 'They deleted it in Plex' });
+            continue;
           }
         }
         if (!key) {
@@ -194,6 +247,7 @@ async function getSharing(playlistId, opts) {
   const users = await plexUsers.getUsers(opts);
   const mode = getMode(playlist);
   const selected = getSelectedIds(playlistId);
+  const removed = getRemovals(playlistId);
   const copies = db.prepare('SELECT * FROM playlist_user_copies WHERE playlist_id = ?').all(playlistId);
   const copyByUser = new Map(copies.map(c => [String(c.plex_user_id), c]));
   const userIds = new Set(users.map(u => u.id));
@@ -207,7 +261,10 @@ async function getSharing(playlistId, opts) {
     mode,
     users: users.map(u => ({
       ...u,
-      selected: mode === 'all' ? u.hasMusic : selected.has(u.id),
+      selected: !removed.has(u.id) && (mode === 'all' ? u.hasMusic : selected.has(u.id)),
+      // When they deleted their copy in Plex, if they did (and haven't been
+      // checked again since).
+      removedAt: removed.get(u.id) || null,
       copy: copyState(copyByUser.get(u.id)) || null,
     })),
     // Copies held by people the server is no longer shared with. They can't
@@ -216,17 +273,102 @@ async function getSharing(playlistId, opts) {
   };
 }
 
+// userIds: the people checked. With 'selected' they're the list; with 'all'
+// (optional) they only matter for people who had deleted their copy:
+// anyone checked again is sent it again.
 function saveSharing(playlistId, mode, userIds = []) {
   const m = mode === 'selected' ? 'selected' : 'all';
+  const ids = (Array.isArray(userIds) ? userIds : []).map(String);
   const save = db.transaction(() => {
     db.prepare('UPDATE playlists SET share_mode = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(m, playlistId);
     db.prepare('DELETE FROM playlist_share_users WHERE playlist_id = ?').run(playlistId);
     if (m === 'selected') {
       const insert = db.prepare('INSERT OR IGNORE INTO playlist_share_users (playlist_id, plex_user_id) VALUES (?, ?)');
-      for (const id of userIds) insert.run(playlistId, String(id));
+      for (const id of ids) insert.run(playlistId, id);
     }
+    const unremove = db.prepare('DELETE FROM playlist_share_removals WHERE playlist_id = ? AND plex_user_id = ?');
+    for (const id of ids) unremove.run(playlistId, id);
   });
   save();
 }
 
-module.exports = { syncCopies, deleteAllCopies, getSharing, saveSharing };
+// The copy held by the person who made this playlist in their own profile,
+// and whether it's still there: { state: 'ok', key, token, title, items } |
+// { state: 'gone' } (they deleted it) | { state: 'unknown' } (no owner, no
+// copy recorded, or Plex couldn't be asked right now).
+async function getOwnerCopy(playlist) {
+  if (playlist.owner_plex_user_id == null) return { state: 'unknown' };
+  const copy = db.prepare(
+    'SELECT * FROM playlist_user_copies WHERE playlist_id = ? AND plex_user_id = ?'
+  ).get(playlist.id, String(playlist.owner_plex_user_id));
+  if (!copy?.plex_playlist_key) return { state: 'unknown' };
+  let users;
+  try {
+    users = await plexUsers.getUsersWithTokens();
+  } catch (err) {
+    return { state: 'unknown' };
+  }
+  const user = users.find(u => u.id === String(playlist.owner_plex_user_id));
+  if (!user?.token) return { state: 'unknown' };
+  try {
+    const items = await plex.getPlaylistItems(copy.plex_playlist_key, user.token);
+    return { state: 'ok', key: copy.plex_playlist_key, token: user.token, title: user.title, items };
+  } catch (err) {
+    return { state: err.status === 404 ? 'gone' : 'unknown' };
+  }
+}
+
+// Someone deleted their copy of this playlist in Plex (found by the scan).
+async function userDeletedTheirCopy(playlistId, userId, userTitle) {
+  const playlist = db.prepare('SELECT * FROM playlists WHERE id = ?').get(playlistId);
+  if (!playlist) return { deleted: false };
+  if (isOwner(playlist, userId)) return ownerDeletedTheirCopy(playlistId);
+  recordRemoval(playlist, userId, userTitle);
+  return { deleted: false };
+}
+
+// The person who made this playlist in their profile deleted it there. They
+// stop getting it. If nobody else gets it either, the playlist itself goes:
+// the main account's copy is deleted and Tunecraft forgets it. (If the main
+// copy can't be deleted right now, Tunecraft keeps the playlist and tries
+// again on the next scan; forgetting it first would let the scan adopt the
+// leftover main copy as a brand-new playlist.) Returns { deleted }.
+async function ownerDeletedTheirCopy(playlistId) {
+  const playlist = db.prepare('SELECT * FROM playlists WHERE id = ?').get(playlistId);
+  if (!playlist || playlist.owner_plex_user_id == null) return { deleted: false };
+  const ownerId = String(playlist.owner_plex_user_id);
+  const who = playlist.owner_title || 'Its creator';
+  const others = getSelectedIds(playlistId);
+  others.delete(ownerId);
+  const othersGetIt = getMode(playlist) === 'all' || others.size > 0;
+  if (othersGetIt) {
+    recordRemoval(playlist, ownerId, playlist.owner_title);
+    console.log(`[Sharing] Others still get "${playlist.name}", so it stays.`);
+    return { deleted: false };
+  }
+
+  if (playlist.plex_playlist_key) {
+    try {
+      await plex.deletePlaylist(playlist.plex_playlist_key);
+    } catch (err) {
+      if (err.status !== 404) {
+        console.warn(`[Sharing] ${who} deleted "${playlist.name}" in Plex, but the main account's copy couldn't be deleted (${err.message}). Will try again on the next scan.`);
+        return { deleted: false };
+      }
+    }
+  }
+  db.prepare('DELETE FROM playlists WHERE id = ?').run(playlistId); // cascades to its copies, seeds and tracks
+  console.log(`[Sharing] ${who} deleted "${playlist.name}" in Plex and nobody else gets it, so Tunecraft deleted it too.`);
+  return { deleted: true };
+}
+
+module.exports = {
+  syncCopies,
+  deleteAllCopies,
+  getSharing,
+  saveSharing,
+  getOwnerCopy,
+  ownerDeletedTheirCopy,
+  userDeletedTheirCopy,
+  isSyncing,
+};

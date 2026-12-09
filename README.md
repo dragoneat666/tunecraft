@@ -14,7 +14,7 @@ Pandora-style radio playlist generator for Plex, powered by Plex's own similar-a
 
 ## Features
 
-- **Auto-detection** — Create `Radio: Artist Name` in Plex and Tunecraft does the rest
+- **Auto-detection** — Create `Radio: Artist Name` in Plex and Tunecraft does the rest. This works from anyone's profile, family or friend: a playlist made in someone's own profile goes to just them at first. If the name isn't an artist ("Radio: Workout"), add a few songs to it and their artists become the seeds
 - **Artist radio** — Seeds from one or more artists with adjustable weights per artist
 - **Weight system** — Control how many songs each artist contributes (0=exclude, 5=default, 10=50% more)
 - **Pool sampling** — Takes each artist's top 30 songs, randomly samples from that pool so playlists vary on each refresh
@@ -24,7 +24,7 @@ Pandora-style radio playlist generator for Plex, powered by Plex's own similar-a
 - **Sounds-alike tie-breaker** — Uses Plex's sonic analysis (Plex Pass) to favour similar artists that really sound like your seeds
 - **Fallbacks** — ListenBrainz and Deezer step in when Plex has no data for an artist
 - **Collection playlists** — Build a playlist from one or more Plex collections. Movies and shows are matched to soundtrack albums you own (only each album's popular songs by default, or every song for musicals); block stray items, link or unlink albums by hand, and set any song to Always or Never on the playlist's Collection tab
-- **Playlists for other users** — Each playlist can be copied into the accounts of the people your server is shared with (managed Plex Home users and friends), everyone by default. Pick who gets it on the playlist's "Who gets it" tab; copies update on every refresh, or right away with "Save & update now", and unchecked people have their copy removed
+- **Playlists for other users** — Each playlist can be copied into the accounts of the people your server is shared with (managed Plex Home users and friends), everyone by default. Pick who gets it on the playlist's "Who gets it" tab; copies update on every refresh, or right away with "Save & update now", and unchecked people have their copy removed. Anyone who deletes their copy in Plex is unchecked and not sent it again (even when it goes to everyone) until you check them again; the tab shows when they deleted it
 
 ## Quick Start
 

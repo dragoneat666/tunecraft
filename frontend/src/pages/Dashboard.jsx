@@ -82,6 +82,7 @@ export default function Dashboard() {
               <div className="playlist-meta">
                 <span>🎵 {p.track_count} tracks</span>
                 {p.seed_type !== 'collection' && <span>🌱 {p.seed_count} seeds</span>}
+                {p.owner_title && <span>👤 {p.owner_title}</span>}
                 {p.recommendation_count > 0 && (
                   <span style={{ color: '#e0a052' }}>💡 {p.recommendation_count} new</span>
                 )}

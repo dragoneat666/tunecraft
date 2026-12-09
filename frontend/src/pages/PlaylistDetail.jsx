@@ -273,6 +273,7 @@ export default function PlaylistDetail() {
               ? <span>🎬 From collections</span>
               : <span>🌱 {playlist.seeds?.length || 0} seed artists</span>}
             <span>🔄 {playlist.refresh_schedule}</span>
+            {playlist.owner_title && <span>👤 Made in Plex by {playlist.owner_title}</span>}
             {playlist.last_refreshed_at && (
               <span>Last: {new Date(playlist.last_refreshed_at).toLocaleDateString()}</span>
             )}
@@ -660,6 +661,11 @@ function formatSqliteTime(value) {
 function sharingStatus(user, isPicked) {
   const c = user.copy;
   if (!user.hasMusic) return { text: "Can't see the music library", color: '#666' };
+  if (user.removedAt) {
+    return isPicked
+      ? { text: 'Gets it again once saved', color: '#888' }
+      : { text: `Deleted it in Plex ${formatSqliteTime(user.removedAt)} · check to send it again`, color: '#e0a052' };
+  }
   if (isPicked) {
     if (c?.error) return { text: `⚠ ${c.error}`, color: '#e0a052' };
     if (c?.hasCopy) return { text: `✓ Has it · updated ${formatSqliteTime(c.syncedAt)}`, color: '#1db954' };
@@ -712,23 +718,26 @@ function PlaylistSharing({ playlistId }) {
     { key: 'friends', label: 'Friends', users: users.filter(u => !u.home) },
   ].filter(g => g.users.length);
 
+  // People who deleted their copy in Plex stay unchecked (even under
+  // Everyone) until they're checked by hand.
   function toggleEveryone(checked) {
     if (checked) {
       setMode('all');
-      setPicked(new Set(musicUsers.map(u => u.id)));
+      setPicked(new Set(musicUsers.filter(u => !u.removedAt || picked.has(u.id)).map(u => u.id)));
     } else {
       setMode('selected');
     }
     setDirty(true);
   }
 
-  // Changing anyone by hand switches from "everyone" to a picked list, so
+  // Unchecking anyone by hand switches from "everyone" to a picked list, so
   // people the server is shared with later don't get it automatically.
+  // Checking someone (like a person who deleted their copy) keeps Everyone.
   function setUsers(ids, on) {
     const next = new Set(picked);
     for (const id of ids) on ? next.add(id) : next.delete(id);
     setPicked(next);
-    setMode('selected');
+    if (!(on && mode === 'all')) setMode('selected');
     setDirty(true);
   }
 
@@ -738,7 +747,7 @@ function PlaylistSharing({ playlistId }) {
       setMessage(null);
       setProblems([]);
       setBusy(andSync ? 'sync' : 'save');
-      const body = mode === 'all' ? { mode: 'all' } : { mode: 'selected', userIds: [...picked] };
+      const body = { mode, userIds: [...picked] };
       const saved = await api.saveSharing(playlistId, body);
       if (saved?.users) apply(saved); else setDirty(false);
       if (andSync) {
@@ -766,7 +775,8 @@ function PlaylistSharing({ playlistId }) {
       <p style={{ fontSize: 13, color: '#888', marginBottom: 16, lineHeight: 1.6 }}>
         Your main account always has this playlist. Everyone checked gets their own copy in their Plex
         account with the same songs, updated every time the playlist rebuilds. Unchecking someone deletes
-        their copy at the next update. <strong style={{ color: '#ccc' }}>Save &amp; update now</strong> sends
+        their copy at the next update. If someone deletes their copy in Plex, they're unchecked here and
+        aren't sent it again unless you check them. <strong style={{ color: '#ccc' }}>Save &amp; update now</strong> sends
         the current songs (and any removals) right away, without rebuilding.
       </p>
 
@@ -829,7 +839,9 @@ function PlaylistSharing({ playlistId }) {
               {busy === 'reload' ? 'Reloading...' : '↻ Reload people'}
             </button>
             <span style={{ fontSize: 12, color: dirty ? '#e0a052' : '#888' }}>
-              {mode === 'all' ? `Everyone (${pickedCount})` : `${pickedCount} of ${musicUsers.length} people`}
+              {mode === 'all'
+                ? `Everyone (${pickedCount})${pickedCount < musicUsers.length ? `, except ${musicUsers.length - pickedCount} who deleted it` : ''}`
+                : `${pickedCount} of ${musicUsers.length} people`}
               {dirty ? ' · not saved yet' : ''}
             </span>
           </div>
